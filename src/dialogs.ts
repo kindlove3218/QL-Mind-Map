@@ -1,7 +1,8 @@
 import { App, FuzzySuggestModal, Modal, Notice, TFile } from 'obsidian';
 
-export function button(parent: HTMLElement, label: string, action: () => unknown, title = label, cls = '') {
-  const el = parent.createEl('button', { text: label, cls, attr: { 'aria-label': title, title } });
+export function button(parent: HTMLElement, label: string, action: () => unknown, hint = label, cls = '') {
+  // Obsidian uses aria-label for its tooltip. A title would also show a native one.
+  const el = parent.createEl('button', { text: label, cls, attr: { 'aria-label': hint } });
   el.addEventListener('click', () => { Promise.resolve(action()).catch(reportError); });
   return el;
 }

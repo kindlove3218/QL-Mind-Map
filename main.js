@@ -27,8 +27,8 @@ var import_obsidian5 = require("obsidian");
 
 // src/dialogs.ts
 var import_obsidian = require("obsidian");
-function button(parent, label, action, title = label, cls = "") {
-  const el = parent.createEl("button", { text: label, cls, attr: { "aria-label": title, title } });
+function button(parent, label, action, hint = label, cls = "") {
+  const el = parent.createEl("button", { text: label, cls, attr: { "aria-label": hint } });
   el.addEventListener("click", () => {
     Promise.resolve(action()).catch(reportError);
   });
@@ -1225,6 +1225,10 @@ function drawRelations(world, layer, labels, roots, relations, zoom, overrides, 
 }
 
 // src/viewport.ts
+function isTitleClipped(box, style) {
+  if (!box.clientWidth || !box.clientHeight) return false;
+  return style.overflowX !== "visible" && box.scrollWidth > box.clientWidth || style.overflowY !== "visible" && box.scrollHeight > box.clientHeight;
+}
 function edgePan(x, y, width, height) {
   if (x < 0 || y < 0 || x > width || y > height) return { x: 0, y: 0 };
   const speed = (p, size) => {
@@ -1533,6 +1537,15 @@ var MindMapView = class extends import_obsidian4.FileView {
     this.crumb = this.contentEl.createDiv("qlm-breadcrumb");
     this.canvas = this.contentEl.createDiv("qlm-canvas");
     this.canvas.setAttr("aria-label", "\u601D\u7EF4\u5BFC\u56FE\u753B\u5E03");
+    this.registerDomEvent(this.canvas, "pointerover", (event) => {
+      const target = event.target;
+      if (!(target instanceof this.contentEl.ownerDocument.defaultView.Element)) return;
+      const node2 = target.closest(".qlm-node");
+      if (!node2) return;
+      const title = node2.querySelector(".qlm-node-title");
+      const plain = target === node2 || target === title;
+      node2.toggleClass("is-title-clipped", !!title && plain && isTitleClipped(title, title.win.getComputedStyle(title)));
+    });
     this.registerDomEvent(this.canvas, "pointermove", (e) => {
       if (this.relationSource) {
         this.relationPointer = { x: e.clientX, y: e.clientY };
@@ -1829,9 +1842,9 @@ var MindMapView = class extends import_obsidian4.FileView {
       });
     }
     if (aggregate) {
-      row.createSpan({ text: progress.done + "/" + progress.total, cls: "qlm-task-count", attr: { title: "\u5DF2\u5B8C\u6210\u7684\u672B\u7EA7\u5F85\u529E / \u5168\u90E8\u672B\u7EA7\u5F85\u529E" } });
-      const bar = row.createEl("progress", { attr: { max: String(progress.total), value: String(progress.done), "aria-label": "\u5206\u652F\u4EFB\u52A1\u8FDB\u5EA6" } });
-      bar.title = `${progress.done}/${progress.total}`;
+      const count = progress.done + "/" + progress.total;
+      row.createSpan({ text: count, cls: "qlm-task-count", attr: { "aria-label": "\u5DF2\u5B8C\u6210\u7684\u672B\u7EA7\u5F85\u529E / \u5168\u90E8\u672B\u7EA7\u5F85\u529E" } });
+      const bar = row.createEl("progress", { attr: { max: String(progress.total), value: String(progress.done), "aria-label": "\u5206\u652F\u4EFB\u52A1\u8FDB\u5EA6 " + count } });
       bar.hidden = this.plugin.prefs.taskProgressBar === false;
     }
     el.toggleClass("is-task-done", n.task !== void 0 && progress.done === progress.total);
@@ -2264,7 +2277,7 @@ var MindMapView = class extends import_obsidian4.FileView {
     this.crumb.empty();
     const back = button(this.crumb, "\u2190 \u8FD4\u56DE", () => this.backView(), "\u8FD4\u56DE\u4E0A\u4E00\u89C6\u56FE");
     back.disabled = !this.viewHistory.length;
-    button(this.crumb, "\u5168\u90E8", () => this.resetFilters());
+    button(this.crumb, "\u5168\u90E8", () => this.resetFilters(), "\u6E05\u9664\u7B5B\u9009\uFF0C\u663E\u793A\u5168\u90E8\u8282\u70B9");
     for (const [value, label] of [["all", "\u5168\u90E8\u72B6\u6001"], ["open", "\u672A\u5B8C\u6210"], ["done", "\u5DF2\u5B8C\u6210"]]) {
       button(this.crumb, label, () => this.setFilter(value, this.markerFilter), "\u7B5B\u9009\u5F85\u529E\uFF1A" + label, this.taskFilter === value ? "is-active" : "").setAttr("aria-pressed", String(this.taskFilter === value));
     }
@@ -2275,7 +2288,7 @@ var MindMapView = class extends import_obsidian4.FileView {
     colors.addEventListener("change", () => this.setFilter(this.taskFilter, colors.value));
     const right = this.crumb.createDiv("qlm-levels");
     right.createSpan({ text: "\u5C42\u7EA7", cls: "qlm-muted" });
-    for (const level of [1, 2, 3, 4]) button(right, String(level), () => this.foldLevel(level));
+    for (const level of [1, 2, 3, 4]) button(right, String(level), () => this.foldLevel(level), "\u5C55\u5F00\u5230\u7B2C " + level + " \u5C42");
     button(right, "\u5168\u90E8", () => this.updateFolds(() => this.collapsed.clear()), "\u5C55\u5F00\u5168\u90E8\u5C42\u7EA7");
   }
   shownTree() {
@@ -2428,7 +2441,7 @@ var MindMapView = class extends import_obsidian4.FileView {
     const marker = nodeMarker(n);
     if (marker) {
       const label = markers[marker].label + "\u6807\u8BB0";
-      title.createSpan({ text: "\u25CF", cls: "qlm-marker-dot", attr: { title: label, "aria-label": label } }).setCssProps({ "--ql-marker": markers[marker].color });
+      title.createSpan({ text: "\u25CF", cls: "qlm-marker-dot", attr: { "aria-label": label } }).setCssProps({ "--ql-marker": markers[marker].color });
     }
     this.renderInline(title, n.text || "\u7A7A\u8282\u70B9");
     const images = this.images(n);
@@ -2448,7 +2461,6 @@ var MindMapView = class extends import_obsidian4.FileView {
     if (n.detail.some((l) => l.trim() && !/^\s*!\[\[.*\]\]\s*$/.test(l))) {
       const preview = n.detail.join("\n").replace(/!\[\[[^\]]*\]\]/g, "").replace(/!\[[^\]]*\]\([^)]*\)/g, "").replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, path, label) => label || path).replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/<[^>]*>/g, "").split("\n").map((line) => line.trim().replace(/^#{1,6}\s+|^>\s*|^[-*+]\s+/g, "")).filter(Boolean).join("\n").replace(/[*_`~]/g, "").slice(0, 400);
       const note = button(el, preview || "\u67E5\u770B\u5907\u6CE8\u5185\u5BB9", () => this.showNote(n), "\u67E5\u770B\u5B8C\u6574\u5907\u6CE8", "qlm-note-preview");
-      note.title = "\u70B9\u51FB\u67E5\u770B\u5B8C\u6574\u5907\u6CE8";
       note.addEventListener("pointerdown", (e) => e.stopPropagation());
     }
     const add = button(el, "+", () => {
@@ -2457,11 +2469,11 @@ var MindMapView = class extends import_obsidian4.FileView {
     }, "\u6DFB\u52A0\u5B50\u8282\u70B9 \xB7 Tab", "qlm-node-add");
     add.addEventListener("pointerdown", (e) => e.stopPropagation());
     if (n.children.length) {
-      const collapse = button(el, this.collapsed.has(n.id) ? "+" + n.children.length : "\u2212", () => {
-        this.toggleFold(n.id);
-      }, "\u5C55\u5F00 / \u6298\u53E0 " + n.children.length + " \u4E2A\u5B50\u8282\u70B9", "qlm-fold");
-      collapse.setAttr("aria-expanded", String(!this.collapsed.has(n.id)));
-      collapse.toggleClass("is-collapsed", this.collapsed.has(n.id));
+      const folded = this.collapsed.has(n.id);
+      const hint = (folded ? "\u5C55\u5F00 " : "\u6298\u53E0 ") + n.children.length + " \u4E2A\u5B50\u8282\u70B9";
+      const collapse = button(el, folded ? "+" + n.children.length : "\u2212", () => this.toggleFold(n.id), hint, "qlm-fold");
+      collapse.setAttr("aria-expanded", String(!folded));
+      collapse.toggleClass("is-collapsed", folded);
       collapse.addEventListener("pointerdown", (e) => e.stopPropagation());
     }
     el.addEventListener("click", (e) => {
@@ -2941,7 +2953,6 @@ var MindMapView = class extends import_obsidian4.FileView {
       const active = nodes.length > 0 && nodes.every((n) => nodeMarker(n) === kind);
       const control = button(group, "\u25CF", () => this.mark(kind), m.label + "\u6807\u8BB0\uFF08\u518D\u6B21\u70B9\u51FB\u53D6\u6D88\uFF09", "qlm-marker-button" + (active ? " is-active" : ""));
       control.setCssProps({ "--ql-marker": m.color });
-      control.setAttr("aria-label", m.label + "\u6807\u8BB0");
       control.setAttr("aria-pressed", String(active));
       control.disabled = !nodes.length;
     }

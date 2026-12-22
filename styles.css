@@ -41,6 +41,14 @@
 .qlm-node.is-minor { opacity: .55; }
 .qlm-node.is-now { border-color: var(--ql-accent); }
 .qlm-node-title { overflow-wrap: anywhere; white-space: pre-wrap; }
+/* Obsidian reads this inherited flag on the element with aria-label.
+   Suppress container names, then opt the map's own controls back in. */
+.qlm-view :is(.qlm-canvas, .qlm-node, .qlm-node-tools, .qlm-markers, .qlm-batch-actions) {
+  --no-tooltip: true;
+}
+.qlm-view :is(.qlm-node.is-title-clipped, button, input, progress, .qlm-marker-dot, .qlm-task-count) {
+  --no-tooltip: false;
+}
 .qlm-node-title a { color: var(--ql-accent); text-decoration: underline; text-underline-offset: 3px; }
 .qlm-now-dot { color: var(--ql-accent); padding-right: 6px; font-size: 10px; }
 .qlm-view .qlm-fold { position: absolute; top: calc(50% - 10px); right: -29px; border: 1px solid var(--ql-edge, var(--ql-line)); background: var(--ql-bg); padding: 0 4px; height: 20px; min-width: 20px; border-radius: 10px; font-size: 10px; color: var(--ql-muted); }

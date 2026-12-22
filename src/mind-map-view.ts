@@ -8,7 +8,7 @@ import { helpSections } from './help';
 import { drawRelations } from './relation-layer';
 import { separateOverlaps, settleAroundBranch } from './collisions';
 import { palettes, readableColor } from './palettes';
-import { edgePan, contentBounds } from './viewport';
+import { edgePan, contentBounds, isTitleClipped } from './viewport';
 import { applyTaskAction, TaskAction } from './tasks';
 import { Component, FileView, MarkdownRenderer, Menu, Modal, type Modifier, Notice, Scope, TFile, WorkspaceLeaf } from 'obsidian';
 import { MapNode, Relation, uid, allNodes, copyBranches, isOwnMap, locate, moveNode, node, parse, pathTo, serialize } from './model';
@@ -89,6 +89,17 @@ export class MindMapView extends FileView {
     this.crumb = this.contentEl.createDiv('qlm-breadcrumb');
     this.canvas = this.contentEl.createDiv('qlm-canvas');
     this.canvas.setAttr('aria-label', '思维导图画布');
+    // Measure only the hovered node, after any wrapping, resizing or theme changes.
+    // Leave its accessible name intact for screen readers and relation previews.
+    this.registerDomEvent(this.canvas, 'pointerover', event => {
+      const target = event.target;
+      if (!(target instanceof this.contentEl.ownerDocument.defaultView!.Element)) return;
+      const node = target.closest<HTMLElement>('.qlm-node');
+      if (!node) return;
+      const title = node.querySelector<HTMLElement>('.qlm-node-title');
+      const plain = target === node || target === title;
+      node.toggleClass('is-title-clipped', !!title && plain && isTitleClipped(title, title.win.getComputedStyle(title)));
+    });
     this.registerDomEvent(this.canvas,'pointermove',(e:PointerEvent)=>{if(this.relationSource){this.relationPointer={x:e.clientX,y:e.clientY};this.paintRelationPreview();}});
     this.status = this.contentEl.createDiv('qlm-status');
     this.addChild(this.renderComponent);
@@ -289,9 +300,10 @@ export class MindMapView extends FileView {
       box.addEventListener('change', () => { this.change(() => { n.task = box.checked; }); });
     }
     if (aggregate) {
-      row.createSpan({text:progress.done+'/'+progress.total,cls:'qlm-task-count',attr:{title:'已完成的末级待办 / 全部末级待办'}});
-      const bar = row.createEl('progress',{attr:{max:String(progress.total),value:String(progress.done),'aria-label':'分支任务进度'}});
-      bar.title = `${progress.done}/${progress.total}`; bar.hidden = this.plugin.prefs.taskProgressBar === false;
+      const count = progress.done + '/' + progress.total;
+      row.createSpan({text:count,cls:'qlm-task-count',attr:{'aria-label':'已完成的末级待办 / 全部末级待办'}});
+      const bar = row.createEl('progress',{attr:{max:String(progress.total),value:String(progress.done),'aria-label':'分支任务进度 ' + count}});
+      bar.hidden = this.plugin.prefs.taskProgressBar === false;
     }
     el.toggleClass('is-task-done', n.task !== undefined && progress.done === progress.total);
   }
@@ -554,7 +566,7 @@ export class MindMapView extends FileView {
     button(bar, '×', () => { this.selection.clear(); this.selected = ''; this.paintSelection(); this.renderToolbar(); this.setStatus('已取消选择'); }, '取消选择');
   }
   private renderBreadcrumb() {
-    this.crumb.empty(); const back = button(this.crumb, '← 返回', () => this.backView(), '返回上一视图'); back.disabled = !this.viewHistory.length; button(this.crumb, '全部', () => this.resetFilters());
+    this.crumb.empty(); const back = button(this.crumb, '← 返回', () => this.backView(), '返回上一视图'); back.disabled = !this.viewHistory.length; button(this.crumb, '全部', () => this.resetFilters(), '清除筛选，显示全部节点');
     for (const [value, label] of [['all', '全部状态'], ['open', '未完成'], ['done', '已完成']] as const) {
       button(this.crumb, label, () => this.setFilter(value, this.markerFilter), '筛选待办：' + label, this.taskFilter === value ? 'is-active' : '').setAttr('aria-pressed', String(this.taskFilter === value));
     }
@@ -564,7 +576,7 @@ export class MindMapView extends FileView {
     colors.value = this.markerFilter;
     colors.addEventListener('change', () => this.setFilter(this.taskFilter, colors.value as Marker | ''));
     const right = this.crumb.createDiv('qlm-levels'); right.createSpan({ text: '层级', cls: 'qlm-muted' });
-    for (const level of [1, 2, 3, 4]) button(right, String(level), () => this.foldLevel(level));
+    for (const level of [1, 2, 3, 4]) button(right, String(level), () => this.foldLevel(level), '展开到第 ' + level + ' 层');
     button(right, '全部', () => this.updateFolds(() => this.collapsed.clear()), '展开全部层级');
   }
   private shownTree(): { n: MapNode; children: ReturnType<MindMapView['shownTree']> }[] {
@@ -687,7 +699,7 @@ export class MindMapView extends FileView {
     const marker = nodeMarker(n);
     if (marker) {
       const label = markers[marker].label + '标记';
-      title.createSpan({ text: '●', cls: 'qlm-marker-dot', attr: { title: label, 'aria-label': label } })
+      title.createSpan({ text: '●', cls: 'qlm-marker-dot', attr: { 'aria-label': label } })
         .setCssProps({ '--ql-marker': markers[marker].color });
     }
     this.renderInline(title, n.text || '空节点');
@@ -707,15 +719,16 @@ export class MindMapView extends FileView {
         .split('\n').map(line=>line.trim().replace(/^#{1,6}\s+|^>\s*|^[-*+]\s+/g,'')).filter(Boolean).join('\n')
         .replace(/[*_`~]/g,'').slice(0,400);
       const note = button(el, preview || '查看备注内容', () => this.showNote(n), '查看完整备注', 'qlm-note-preview');
-      note.title = '点击查看完整备注';
       note.addEventListener('pointerdown', e => e.stopPropagation());
     }
     const add = button(el, '+', () => { this.select(n.id); this.add('child'); }, '添加子节点 · Tab', 'qlm-node-add');
     add.addEventListener('pointerdown', e => e.stopPropagation());
     if (n.children.length) {
-      const collapse = button(el, this.collapsed.has(n.id) ? '+' + n.children.length : '−', () => { this.toggleFold(n.id); }, '展开 / 折叠 ' + n.children.length + ' 个子节点', 'qlm-fold');
-      collapse.setAttr('aria-expanded', String(!this.collapsed.has(n.id)));
-      collapse.toggleClass('is-collapsed', this.collapsed.has(n.id));
+      const folded = this.collapsed.has(n.id);
+      const hint = (folded ? '展开 ' : '折叠 ') + n.children.length + ' 个子节点';
+      const collapse = button(el, folded ? '+' + n.children.length : '−', () => this.toggleFold(n.id), hint, 'qlm-fold');
+      collapse.setAttr('aria-expanded', String(!folded));
+      collapse.toggleClass('is-collapsed', folded);
       collapse.addEventListener('pointerdown', e => e.stopPropagation());
     }
     el.addEventListener('click', e => { if (this.spaceHeld || Date.now() < this.suppressClickUntil || (e.target as Element).closest('button,a,input,textarea')) return; const repeated=this.quickLastClick===n.id; this.select(n.id); this.quickLastClick=n.id; if(repeated)this.quickToolsId=n.id;this.renderQuickTools(); });
@@ -1001,7 +1014,7 @@ export class MindMapView extends FileView {
     for (const [kind, m] of Object.entries(markers)) {
       const active = nodes.length > 0 && nodes.every(n => nodeMarker(n) === kind);
       const control = button(group, '●', () => this.mark(kind as Marker), m.label + '标记（再次点击取消）', 'qlm-marker-button' + (active ? ' is-active' : ''));
-      control.setCssProps({ '--ql-marker': m.color }); control.setAttr('aria-label', m.label + '标记'); control.setAttr('aria-pressed', String(active)); control.disabled = !nodes.length;
+      control.setCssProps({ '--ql-marker': m.color }); control.setAttr('aria-pressed', String(active)); control.disabled = !nodes.length;
     }
   }
   private mark(kind: Marker, id = this.selected) {
