@@ -1,0 +1,9 @@
+{
+  "id": "ql-mindmap",
+  "name": "QL Mind Map",
+  "version": "0.2.13",
+  "minAppVersion": "1.5.7",
+  "description": "本地 Markdown 思维导图：节点编辑、图片、聚焦、筛选、层级折叠与历史快照。",
+  "author": "QL",
+  "isDesktopOnly": true
+}

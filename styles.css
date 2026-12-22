@@ -1,0 +1,225 @@
+.workspace-leaf-content[data-type="ql-mindmap-view"] .view-content { padding: 0; overflow: hidden; }
+.qlm-view { --ql-bg: #fff; --ql-surface: #f5f5f6; --ql-ink: #30343b; --ql-muted: #868b96; --ql-line: #dfe2e7; --ql-accent: #517c66; --ql-selected: #edf6f1; display: flex; flex-direction: column; height: 100%; color: var(--ql-ink); background: var(--ql-bg); outline: none; font-family: var(--font-interface); font-size: 13px; }
+.qlm-view[data-theme="warm"] { --ql-bg: #faf8f2; --ql-surface: #eeebe2; --ql-ink: #494333; --ql-line: #ded9ca; --ql-accent: #8d7453; --ql-selected: #f2ead8; }
+.qlm-view[data-theme="dark"] { --ql-bg: #20242c; --ql-surface: #2d333e; --ql-ink: #e5e8ef; --ql-muted: #919bab; --ql-line: #414957; --ql-accent: #91cbae; --ql-selected: #283e36; }
+/* Keep the canvas legible with themes that make every view-content transparent. */
+.workspace-leaf-content[data-type="ql-mindmap-view"] .view-content.qlm-view { background: var(--ql-bg) !important; color: var(--ql-ink); }
+.qlm-view .qlm-toolbar, .qlm-view .qlm-breadcrumb, .qlm-view .qlm-canvas, .qlm-view .qlm-status { background: var(--ql-bg); }
+.qlm-view button { background: transparent; color: var(--ql-ink); box-shadow: none; border: 1px solid transparent; border-radius: 6px; padding: 5px 9px; height: 29px; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.qlm-view button:hover { background: var(--ql-surface); }
+.qlm-view button:focus-visible { outline: 2px solid var(--ql-accent); outline-offset: 2px; }
+.qlm-view button.is-active { color: var(--ql-accent); background: var(--ql-selected); border-color: color-mix(in srgb, var(--ql-accent) 30%, transparent); }
+.qlm-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 20px; border-bottom: 1px solid var(--ql-line); flex-shrink: 0; flex-wrap: wrap; }
+.qlm-brand { display: flex; align-items: center; gap: 8px; font-weight: 650; letter-spacing: -.2px; font-size: 14px; }
+.qlm-logo { border: 1px solid var(--ql-line); border-radius: 8px; padding: 4px 6px; color: var(--ql-accent); font-size: 11px; letter-spacing: .5px; }
+.qlm-actions { display: flex; align-items: center; gap: 3px; flex-wrap: wrap; }
+.qlm-view input.qlm-search { width: 130px; height: 29px; padding: 4px 10px; border: 1px solid var(--ql-line); background: var(--ql-bg); color: var(--ql-ink); font-size: 12px; box-shadow: none; margin-left: 8px; }
+.qlm-view input.qlm-search::placeholder { color: var(--ql-muted); opacity: 1; }
+.qlm-breadcrumb { padding: 6px 20px; min-height: 40px; display: flex; align-items: center; gap: 2px; flex-shrink: 0; border-bottom: 1px solid color-mix(in srgb, var(--ql-line) 45%, transparent); overflow: auto; }
+.qlm-breadcrumb button { max-width: 170px; overflow: hidden; text-overflow: ellipsis; }
+.qlm-levels { display: flex; align-items: center; gap: 2px; margin-left: auto; padding-left: 16px; }
+.qlm-levels span { margin-right: 8px; white-space: nowrap; font-size: 11px; }
+.qlm-levels button { padding: 4px 8px; }
+.qlm-muted { color: var(--ql-muted, var(--text-muted)); }
+.qlm-canvas { position: relative; flex: 1; overflow: hidden; min-height: 150px; touch-action: none; user-select: none; }
+.qlm-world { position: absolute; transform-origin: 0 0; left: 0; top: 0; }
+.qlm-edges { position: absolute; pointer-events: none; overflow: visible; }
+.qlm-view .qlm-edges path { stroke: var(--ql-edge, #8893a5); stroke-width: var(--ql-edge-width, 2); stroke-dasharray: var(--ql-edge-dash, none); stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; fill: none; opacity: 1; }
+.qlm-node { --node-accent: transparent; position: absolute; border: 1px solid var(--node-accent); background: var(--ql-surface); border-radius: 9px; min-width: 64px; width: max-content; max-width: 250px; padding: 10px 14px; color: var(--ql-ink); cursor: default; line-height: 1.55; font-size: var(--ql-font-size, 13px); box-sizing: border-box; transition: box-shadow .12s, background .12s; }
+.qlm-node.is-root { background: color-mix(in srgb, var(--ql-accent) 12%, var(--ql-bg)); font-weight: 650; }
+.qlm-node.is-selected { box-shadow: 0 0 0 2px var(--ql-accent), 0 4px 14px #00000008; background: var(--ql-selected); }
+.qlm-node.is-dragging { opacity: .22; }
+.qlm-canvas.is-drag-active, .qlm-canvas.is-drag-active * { cursor: grabbing !important; }
+.qlm-view .qlm-drag-ghost { z-index: 20; pointer-events: none; transform-origin: 0 0; margin: 0; opacity: .95; background: var(--ql-selected); border: 1px solid var(--ql-accent); box-shadow: 0 10px 28px #00000024, 0 2px 5px #00000012; will-change: transform; }
+.qlm-view .qlm-drag-ghost.is-invalid { border-style: dashed; }
+.qlm-drag-count { display: block; font-size: 10px; color: var(--ql-muted); padding-top: 3px; }
+.qlm-drop-line { position: absolute; z-index: 18; height: 3px; background: var(--ql-accent); border-radius: 3px; pointer-events: none; box-shadow: 0 0 0 3px var(--ql-bg); }
+.qlm-drop-line[hidden] { display: none; }
+.qlm-drop-line::before { content: ''; position: absolute; width: 7px; height: 7px; border-radius: 50%; top: -2px; left: -2px; background: var(--ql-accent); }
+.qlm-drag-hint { position: absolute; z-index: 22; max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; padding: 6px 10px; font-size: 11px; line-height: 18px; color: var(--ql-ink); background: var(--ql-bg); border: 1px solid var(--ql-line); border-radius: 7px; box-shadow: 0 3px 12px #00000012; }
+.qlm-node.is-drop-target { box-shadow: 0 0 0 3px #71a4db; }
+.qlm-node.is-minor { opacity: .55; }
+.qlm-node.is-now { border-color: var(--ql-accent); }
+.qlm-node-title { overflow-wrap: anywhere; white-space: pre-wrap; }
+.qlm-node-title a { color: var(--ql-accent); text-decoration: underline; text-underline-offset: 3px; }
+.qlm-now-dot { color: var(--ql-accent); padding-right: 6px; font-size: 10px; }
+.qlm-view .qlm-fold { position: absolute; top: calc(50% - 10px); right: -29px; border: 1px solid var(--ql-edge, var(--ql-line)); background: var(--ql-bg); padding: 0 4px; height: 20px; min-width: 20px; border-radius: 10px; font-size: 10px; color: var(--ql-muted); }
+.qlm-view .qlm-note-badge { display: inline-flex; height: 20px; padding: 0 5px; margin-top: 6px; background: var(--ql-bg); color: var(--ql-muted); font-size: 10px; border: 1px solid var(--ql-line); }
+.qlm-minor-badge { display: inline-block; color: var(--ql-muted); font-size: 9px; padding-left: 6px; }
+.qlm-images { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.qlm-images img { width: 96px; height: 76px; object-fit: contain; border-radius: 4px; border: 1px solid var(--ql-line); background: var(--ql-bg); }
+.qlm-zoom-controls { position: absolute; bottom: 20px; right: 20px; display: flex; padding: 3px; align-items: center; background: var(--ql-bg); border: 1px solid var(--ql-line); border-radius: 9px; box-shadow: 0 3px 14px #00000008; z-index: 3; }
+.qlm-zoom-label { width: 52px; font-variant-numeric: tabular-nums; }
+.qlm-status { height: 28px; padding: 6px 20px; border-top: 1px solid var(--ql-line); color: var(--ql-muted); font-size: 10px; letter-spacing: .2px; flex-shrink: 0; }
+.qlm-empty { padding: 70px; white-space: nowrap; color: var(--ql-muted); }
+.qlm-canvas.is-outline { overflow: auto; touch-action: auto; padding: 30px; }
+.qlm-canvas.is-outline .qlm-world { position: relative; width: auto; height: auto; }
+.qlm-outline { max-width: 900px; margin: 0 auto; }
+.qlm-outline-row { padding-bottom: 10px; }
+.qlm-outline-row .qlm-node { position: relative; min-width: 180px; max-width: 620px; width: max-content; }
+.qlm-outline-row .qlm-node.is-root { background: var(--ql-surface); }
+.qlm-modal { min-width: 300px; }
+.qlm-modal input[type="text"] { width: 100%; font-size: 16px; height: 42px; }
+.qlm-edit-detail { width: 100%; min-height: 250px; resize: vertical; font-family: var(--font-monospace); font-size: 13px; }
+.qlm-modal-actions { display: flex; justify-content: flex-end; gap: 10px; padding-top: 20px; }
+.qlm-history-row { display: flex; gap: 10px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--background-modifier-border); }
+.qlm-history-row span { flex: 1; font-size: 12px; }
+.qlm-snapshot-preview { max-height: 60vh; overflow: auto; white-space: pre-wrap; font-size: 12px; }
+.qlm-note-content { max-height: 60vh; overflow: auto; padding-bottom: 16px; user-select: text; }
+.qlm-file-input { display: none; }
+@media (max-width: 780px) { .qlm-toolbar { gap: 8px; padding: 9px 12px; } .qlm-brand { display: none; } .qlm-breadcrumb { padding: 5px 10px; } .qlm-view input.qlm-search { width: 110px; } }
+
+.qlm-canvas.is-space-pan, .qlm-canvas.is-space-pan * { cursor: grab !important; }
+.qlm-canvas.is-space-pan.is-drag-active, .qlm-canvas.is-space-pan.is-drag-active * { cursor: grabbing !important; }
+.qlm-view .qlm-node.is-editing { z-index: 25; max-width: 420px; cursor: text; }
+.qlm-view textarea.qlm-inline-editor { display: block; min-width: 120px; max-width: 360px; min-height: 22px; resize: none; overflow: hidden; padding: 0; margin: 0; border: 0; border-radius: 0; box-shadow: none; outline: none; background: transparent; color: var(--ql-ink); font: inherit; line-height: inherit; user-select: text; }
+.qlm-node-title[hidden] { display: none; }
+
+.qlm-view[data-theme="auto"] { --ql-bg: var(--background-primary); --ql-surface: var(--background-secondary); --ql-ink: var(--text-normal); --ql-muted: var(--text-muted); --ql-line: var(--background-modifier-border); --ql-accent: var(--interactive-accent); --ql-selected: var(--background-modifier-hover); }
+.modal.qlm-image-modal { width: min(1100px, 92vw); max-width: 92vw; }
+.qlm-preview-controls { display: flex; gap: 8px; margin-bottom: 12px; }
+.qlm-preview-frame { display: flex; align-items: center; justify-content: center; overflow: auto; max-height: 75vh; min-height: 160px; }
+.qlm-preview-frame img { max-width: 100%; max-height: 72vh; object-fit: contain; cursor: zoom-in; }
+.qlm-preview-frame.is-actual { display: block; }
+.qlm-preview-frame.is-actual img { max-width: none; max-height: none; cursor: zoom-out; }
+.qlm-images img { cursor: zoom-in; }
+
+.qlm-marquee { position: absolute; z-index: 30; pointer-events: none; border: 1px solid var(--ql-accent); background: color-mix(in srgb, var(--ql-accent) 15%, transparent); }
+.qlm-canvas.is-marquee-active { cursor: crosshair; }
+.qlm-selection-count { color: var(--ql-accent); font-size: 12px; padding: 0 6px; }
+
+/* Calm interface chrome; canvas connection colors remain independent. */
+.qlm-toolbar { gap: 12px; padding: 10px 16px; border-bottom-color: var(--ql-line); }
+.qlm-actions { gap: 4px; row-gap: 8px; }
+.qlm-view button { border-radius: 8px; height: 32px; padding: 6px 10px; transition: background .15s, color .15s; }
+.qlm-logo { background: var(--ql-selected); border-color: transparent; padding: 6px 7px; }
+.qlm-view input.qlm-search { height: 32px; border-radius: 8px; background: var(--ql-surface); border-color: transparent; }
+.qlm-view input.qlm-search:focus { border-color: var(--ql-accent); }
+.qlm-breadcrumb { padding: 5px 16px; gap: 4px; }
+.qlm-levels { gap: 2px; }
+.qlm-levels button { min-width: 28px; height: 28px; padding: 3px 7px; }
+.qlm-node { border-radius: 11px; }
+.qlm-view .qlm-fold { top: calc(50% - 10px); right: -31px; width: 22px; min-width: 22px; height: 20px; padding: 0; border-radius: 7px; border-color: var(--ql-line); color: var(--ql-ink); font-size: 11px; line-height: 18px; background: var(--ql-bg); }
+.qlm-view .qlm-fold::after { content: ''; position: absolute; inset: -4px; }
+.qlm-view .qlm-fold:hover, .qlm-view .qlm-fold:focus-visible { background: var(--ql-selected); border-color: var(--ql-accent); color: var(--ql-accent); }
+.qlm-view .qlm-fold.is-collapsed { width: auto; padding: 0 5px; background: var(--ql-surface); }
+.qlm-zoom-controls { bottom: 18px; right: 18px; padding: 5px; gap: 2px; border-radius: 12px; box-shadow: 0 4px 20px #0000000a; }
+.qlm-status { height: 30px; padding: 7px 16px; letter-spacing: 0; }
+.qlm-history-row { padding: 14px 0; gap: 12px; flex-wrap: wrap; }
+.qlm-modal-actions { border-top: 1px solid var(--background-modifier-border); margin-top: 20px; padding-top: 14px; }
+.modal.qlm-appearance-modal { width: min(620px, 92vw); }
+.qlm-appearance { padding-bottom: 16px; }
+.qlm-appearance h3 { font-size: 13px; font-weight: 600; color: var(--text-muted); margin: 22px 0 8px; padding-bottom: 10px; border-bottom: 1px solid var(--background-modifier-border); }
+.qlm-appearance h3:first-child { margin-top: 6px; }
+.qlm-appearance .setting-item { padding: 12px 0; border-top: 0; gap: 20px; }
+.qlm-appearance .setting-item-name { font-size: 13px; }
+.qlm-appearance .setting-item-description { font-size: 12px; line-height: 1.6; margin-top: 4px; }
+.qlm-appearance .setting-item-control { gap: 8px; }
+.qlm-appearance select, .qlm-appearance button { border-radius: 7px; }
+@media (max-width: 560px) { .qlm-toolbar { padding: 10px; } .qlm-actions { gap: 2px; } .qlm-view button { padding-left: 7px; padding-right: 7px; } .qlm-appearance .setting-item { flex-wrap: wrap; gap: 8px; } .qlm-appearance .setting-item-control { width: 100%; justify-content: flex-start; } }
+@media (prefers-reduced-motion: reduce) { .qlm-view button, .qlm-node { transition: none; } }
+/* Fold controls need their own contrast, independent of theme borders and custom edges. */
+.qlm-view .qlm-fold, .qlm-view .qlm-fold.is-collapsed {
+  background: var(--ql-bg);
+  border: 1px solid var(--ql-fold-border, var(--ql-edge));
+  color: var(--ql-fold-ink, var(--ql-ink));
+  font-weight: 600;
+  box-shadow: 0 0 0 2px var(--ql-bg);
+}
+.qlm-view .qlm-fold:hover, .qlm-view .qlm-fold:focus-visible {
+  background: var(--ql-bg);
+  color: var(--ql-fold-ink, var(--ql-ink));
+  border-color: var(--ql-fold-ink, var(--ql-ink));
+  box-shadow: 0 0 0 2px var(--ql-bg), 0 0 0 3px var(--ql-fold-border);
+}
+
+.qlm-node.is-branch-moving { z-index: 19; pointer-events: none; will-change: transform; }
+.qlm-view .qlm-node-add { position: absolute; left: calc(100% + 9px); top: calc(50% + 16px); padding: 0; width: 22px; height: 22px; border-radius: 50%; background: var(--ql-bg); color: var(--ql-fold-ink); border: 1px solid var(--ql-fold-border); opacity: 0; pointer-events: none; }
+.qlm-node:hover .qlm-node-add, .qlm-node.is-selected .qlm-node-add, .qlm-node:focus-within .qlm-node-add { opacity: 1; pointer-events: auto; }
+.qlm-canvas.is-drag-active .qlm-node-add { visibility: hidden; }
+.qlm-node.is-unfocused { opacity: .24; }
+.qlm-view .qlm-edges path.is-unfocused { opacity: .18; }
+.qlm-palettes { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; margin: 12px 0; }
+.qlm-palettes .qlm-palette-card { height: auto; min-height: 62px; display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 12px; border: 1px solid var(--background-modifier-border); border-radius: 9px; background: var(--background-primary); box-shadow: none; }
+.qlm-palettes .qlm-palette-card[aria-pressed="true"] { border-color: var(--interactive-accent); background: var(--background-secondary); }
+.qlm-palette-dots { display: flex; gap: 5px; }
+.qlm-palette-dots span { width: 12px; height: 12px; border-radius: 50%; }
+.qlm-node.has-palette { border-color: var(--ql-branch); }
+.qlm-node.has-palette-fill { background: color-mix(in srgb, var(--ql-branch) 10%, var(--ql-bg)); }
+.qlm-node.has-palette-fill.is-selected { background: color-mix(in srgb, var(--ql-branch) 20%, var(--ql-bg)); }
+
+/* Equal inline padding; centered short labels, left-aligned wrapped text. */
+.qlm-node { padding-inline: 14px; }
+.qlm-node-title { text-align: center; }
+.qlm-node-title.is-multiline { text-align: left; }
+
+.qlm-view .qlm-resize-grip { position: absolute; top: 30%; height: 40%; width: 8px; min-height: 14px; padding: 0; border-radius: 4px; background: var(--ql-accent); opacity: 0; pointer-events: none; cursor: ew-resize; touch-action: none; }
+.qlm-view .qlm-resize-grip.is-left { left: -5px; }
+.qlm-view .qlm-resize-grip.is-right { right: -5px; }
+.qlm-node.is-selected .qlm-resize-grip, .qlm-node:focus-within .qlm-resize-grip { opacity: .7; pointer-events: auto; }
+.qlm-canvas.is-drag-active .qlm-resize-grip { visibility: hidden; }
+
+/* Selection controls overlay the map, never changing toolbar or canvas geometry. */
+.qlm-view { position: relative; }
+.qlm-batch-actions { position: absolute; z-index: 30; bottom: 82px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; flex-wrap: nowrap; gap: 4px; width: max-content; max-width: calc(100% - 24px); overflow-x: auto; padding: 7px 9px; border: 1px solid var(--ql-line); border-radius: 12px; background: var(--ql-bg); color: var(--ql-ink); box-shadow: 0 6px 24px rgb(0 0 0 / .12); }
+.qlm-batch-actions > * { flex-shrink: 0; white-space: nowrap; }
+.qlm-batch-actions .qlm-selection-count { padding: 0 10px 0 4px; font-variant-numeric: tabular-nums; }
+.qlm-batch-actions .qlm-batch-delete { color: var(--text-error, #c34e4e); }
+.qlm-status { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-sizing: border-box; }
+
+.qlm-task-row { display:flex; align-items:center; gap:7px; min-height:18px; margin-bottom:5px; font-size:11px; color:var(--ql-ink); }
+.qlm-task-row input[type=checkbox] { margin:0; width:15px; height:15px; cursor:pointer; }
+.qlm-task-row progress { width:56px; height:5px; accent-color:var(--interactive-accent); }
+.qlm-task-count { font-variant-numeric:tabular-nums; min-width:3ch; }
+.qlm-node.is-task-done .qlm-node-title { text-decoration:line-through; opacity:.65; }
+.qlm-relations { position:absolute; left:0; top:0; overflow:visible; pointer-events:none; z-index:2; }
+.qlm-relation-path { fill:none; stroke:var(--ql-fold-border); stroke-width:1.5px; stroke-dasharray:6 4; pointer-events:stroke; cursor:pointer; vector-effect:non-scaling-stroke; }
+.qlm-relation-arrow { fill:none; stroke:var(--ql-fold-border); stroke-width:1.5px; vector-effect:non-scaling-stroke; }
+.qlm-relation-labels { position:absolute; left:0; top:0; z-index:3; pointer-events:none; }
+.qlm-view .qlm-relation-label,.qlm-view .qlm-relation-badge { position:absolute; pointer-events:auto; white-space:nowrap; height:auto; min-height:20px; padding:2px 7px; font-size:11px; border:1px dashed var(--ql-fold-border); border-radius:7px; color:var(--ql-ink); background:var(--ql-bg); box-shadow:none; }
+.qlm-relation-label { transform:translate(-50%,-50%); }
+.qlm-relation-presets { display:flex; gap:6px; margin:12px 0; }
+
+.qlm-node-tools { position:absolute; z-index:15; display:flex; align-items:center; gap:3px; padding:5px; border:1px solid var(--ql-fold-border); border-radius:10px; background:var(--ql-bg); color:var(--ql-ink); box-shadow:0 4px 16px #0002; overflow-x:auto; }
+.qlm-node-tools button { flex:0 0 auto; margin:0; padding:5px 8px; font-size:12px; white-space:nowrap; border:0; border-radius:6px; box-shadow:none; background:transparent; color:inherit; }
+.qlm-node-tools button:hover,.qlm-node-tools button:focus-visible { background:var(--background-modifier-hover); }
+
+.qlm-relation-preview { position:absolute; inset:0; z-index:12; pointer-events:none; overflow:hidden; opacity:.55; }
+.qlm-relation-preview path { fill:none; stroke:var(--ql-accent); stroke-width:2; stroke-dasharray:7 5; stroke-linecap:round; stroke-linejoin:round; }
+.qlm-relation-preview-hint { position:absolute; z-index:13; pointer-events:none; padding:6px 10px; border:1px solid var(--ql-line); border-radius:8px; color:var(--ql-ink); background:var(--ql-bg); font-size:12px; box-shadow:0 3px 12px #0002; }
+.qlm-node.is-relation-target { outline:3px solid var(--ql-accent); outline-offset:4px; }
+.qlm-canvas.is-linking,.qlm-canvas.is-linking .qlm-node { cursor:crosshair; }
+
+
+.qlm-relation-path { stroke-width:1.6; stroke-dasharray:5 5; opacity:.8; }
+.qlm-relation-path:hover { opacity:1; stroke:var(--ql-accent); }
+.qlm-relation-arrow { stroke-width:1.6; opacity:.85; }
+
+.qlm-view .qlm-node button.qlm-note-preview { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; height:auto; max-height:4.65em; min-height:0; width:100%; max-width:220px; padding:0; margin:7px 0 0; border:0; border-radius:0; box-shadow:none; background:transparent; color:var(--ql-muted); font-size:11px; font-weight:400; line-height:1.55; text-align:left; white-space:pre-line; overflow-wrap:anywhere; cursor:pointer; }
+.qlm-view .qlm-node button.qlm-note-preview:hover { color:var(--ql-ink); background:transparent; }
+.qlm-view .qlm-node button.qlm-note-preview:focus-visible { outline:1px solid var(--ql-accent); outline-offset:3px; }
+.qlm-node.is-editing .qlm-note-preview { display:none !important; }
+
+/* Keep a generous invisible hit target around the quiet visual dot. */
+.qlm-view button.qlm-relation-handle { position:absolute; pointer-events:auto; width:22px; height:22px; min-width:22px; padding:0; border:0; border-radius:50%; background:transparent; transform:translate(-50%,-50%); cursor:move; box-shadow:none; }
+.qlm-view button.qlm-relation-handle::before { content:""; position:absolute; left:50%; top:50%; width:6px; height:6px; border-radius:50%; background:var(--ql-fold-border); transform:translate(-50%,-50%); opacity:.85; pointer-events:none; }
+.qlm-view button.qlm-relation-handle:hover { background:transparent; }
+.qlm-view button.qlm-relation-handle:hover::before,.qlm-view button.qlm-relation-handle:focus-visible::before { background:var(--ql-accent); opacity:1; box-shadow:0 0 0 3px color-mix(in srgb,var(--ql-accent) 14%,transparent); }
+.qlm-view button.qlm-relation-handle:focus-visible { outline:1px solid var(--ql-accent); outline-offset:1px; }
+
+.qlm-relation-path.is-relation-selected,.qlm-relation-arrow.is-relation-selected { stroke:var(--ql-accent); opacity:1; }
+.qlm-view button.qlm-relation-handle.is-relation-selected::before { background:var(--ql-accent); opacity:1; box-shadow:0 0 0 3px color-mix(in srgb,var(--ql-accent) 20%,transparent); }
+
+.qlm-help input[type="search"] { width:100%; margin:4px 0 16px; }
+.qlm-help details { border-bottom:1px solid var(--background-modifier-border); padding:12px 0; }
+.qlm-help summary { cursor:pointer; font-weight:600; line-height:1.6; }
+.qlm-help li { margin:10px 0; line-height:1.8; }
+.qlm-help details[hidden] { display:none; }
+
+/* Semantic markers are independent of the depth palette and task state. */
+.qlm-markers { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.qlm-view button.qlm-marker-button { color: var(--ql-marker); width: 28px; padding: 0; font-size: 17px; }
+.qlm-view button.qlm-marker-button.is-active { color: var(--ql-marker); border-color: var(--ql-marker); background: var(--ql-surface); }
+.qlm-view button.qlm-marker-button:disabled { opacity: .4; cursor: default; }
+.qlm-marker-dot { color: var(--ql-marker); font-size: .8em; margin-right: 6px; }
+.qlm-view .qlm-marker-filter { flex-shrink: 0; height: 29px; color: var(--ql-ink); background: var(--ql-bg); border: 1px solid var(--ql-line); border-radius: 6px; margin-left: 8px; }
