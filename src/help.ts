@@ -98,7 +98,7 @@ export const helpSections = [
     "items": [
       "内容保存在本地 Markdown 文件里，修改后自动保存。每次打开后的首次编辑前会留一份历史快照；也可以从“⋯”→“保存历史快照”手动留档，再从“查看 / 恢复历史”找回，最多保留 30 份。",
       "如果其他窗口或同步程序同时改了文件，插件会保留外部版本，并把本窗口的修改写到恢复副本中，避免直接覆盖。",
-      "分享插件：将安装包中的 ql-mindmap 文件夹放进朋友笔记库的 .obsidian/plugins/，重启 Obsidian，在“第三方插件”中启用 QL Mind Map。安装包不包含你的笔记、附件和个人设置。",
+      "手动安装时，将同一发布版本的 main.js、manifest.json 和 styles.css 放到笔记库的 .obsidian/plugins/ql-mindmap/ 下，重启 Obsidian，在“第三方插件”中启用 QL Mind Map。分享插件时请勿附带含有个人设置和历史快照的 data.json。",
       "当前面向桌面版 Obsidian；Mac 已验证，Windows 尚未完成完整测试。本文中的 ⌘ 在 Windows 通常对应 Ctrl，Option 对应 Alt。快捷键需在导图内使用；在搜索框或备注输入框中仍按输入框的规则操作。"
     ]
   }

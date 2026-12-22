@@ -423,7 +423,7 @@ var helpSections = [
     "items": [
       "\u5185\u5BB9\u4FDD\u5B58\u5728\u672C\u5730 Markdown \u6587\u4EF6\u91CC\uFF0C\u4FEE\u6539\u540E\u81EA\u52A8\u4FDD\u5B58\u3002\u6BCF\u6B21\u6253\u5F00\u540E\u7684\u9996\u6B21\u7F16\u8F91\u524D\u4F1A\u7559\u4E00\u4EFD\u5386\u53F2\u5FEB\u7167\uFF1B\u4E5F\u53EF\u4EE5\u4ECE\u201C\u22EF\u201D\u2192\u201C\u4FDD\u5B58\u5386\u53F2\u5FEB\u7167\u201D\u624B\u52A8\u7559\u6863\uFF0C\u518D\u4ECE\u201C\u67E5\u770B / \u6062\u590D\u5386\u53F2\u201D\u627E\u56DE\uFF0C\u6700\u591A\u4FDD\u7559 30 \u4EFD\u3002",
       "\u5982\u679C\u5176\u4ED6\u7A97\u53E3\u6216\u540C\u6B65\u7A0B\u5E8F\u540C\u65F6\u6539\u4E86\u6587\u4EF6\uFF0C\u63D2\u4EF6\u4F1A\u4FDD\u7559\u5916\u90E8\u7248\u672C\uFF0C\u5E76\u628A\u672C\u7A97\u53E3\u7684\u4FEE\u6539\u5199\u5230\u6062\u590D\u526F\u672C\u4E2D\uFF0C\u907F\u514D\u76F4\u63A5\u8986\u76D6\u3002",
-      "\u5206\u4EAB\u63D2\u4EF6\uFF1A\u5C06\u5B89\u88C5\u5305\u4E2D\u7684 ql-mindmap \u6587\u4EF6\u5939\u653E\u8FDB\u670B\u53CB\u7B14\u8BB0\u5E93\u7684 .obsidian/plugins/\uFF0C\u91CD\u542F Obsidian\uFF0C\u5728\u201C\u7B2C\u4E09\u65B9\u63D2\u4EF6\u201D\u4E2D\u542F\u7528 QL Mind Map\u3002\u5B89\u88C5\u5305\u4E0D\u5305\u542B\u4F60\u7684\u7B14\u8BB0\u3001\u9644\u4EF6\u548C\u4E2A\u4EBA\u8BBE\u7F6E\u3002",
+      "\u624B\u52A8\u5B89\u88C5\u65F6\uFF0C\u5C06\u540C\u4E00\u53D1\u5E03\u7248\u672C\u7684 main.js\u3001manifest.json \u548C styles.css \u653E\u5230\u7B14\u8BB0\u5E93\u7684 .obsidian/plugins/ql-mindmap/ \u4E0B\uFF0C\u91CD\u542F Obsidian\uFF0C\u5728\u201C\u7B2C\u4E09\u65B9\u63D2\u4EF6\u201D\u4E2D\u542F\u7528 QL Mind Map\u3002\u5206\u4EAB\u63D2\u4EF6\u65F6\u8BF7\u52FF\u9644\u5E26\u542B\u6709\u4E2A\u4EBA\u8BBE\u7F6E\u548C\u5386\u53F2\u5FEB\u7167\u7684 data.json\u3002",
       "\u5F53\u524D\u9762\u5411\u684C\u9762\u7248 Obsidian\uFF1BMac \u5DF2\u9A8C\u8BC1\uFF0CWindows \u5C1A\u672A\u5B8C\u6210\u5B8C\u6574\u6D4B\u8BD5\u3002\u672C\u6587\u4E2D\u7684 \u2318 \u5728 Windows \u901A\u5E38\u5BF9\u5E94 Ctrl\uFF0COption \u5BF9\u5E94 Alt\u3002\u5FEB\u6377\u952E\u9700\u5728\u5BFC\u56FE\u5185\u4F7F\u7528\uFF1B\u5728\u641C\u7D22\u6846\u6216\u5907\u6CE8\u8F93\u5165\u6846\u4E2D\u4ECD\u6309\u8F93\u5165\u6846\u7684\u89C4\u5219\u64CD\u4F5C\u3002"
     ]
   }
@@ -696,6 +696,9 @@ function reportError(error) {
   console.error("[QL Mind Map]", error);
   new import_obsidian.Notice("QL Mind Map\uFF1A" + (error instanceof Error ? error.message : String(error)), 8e3);
 }
+function setPosition(el, x, y) {
+  el.setCssStyles({ left: x + "px", top: y + "px" });
+}
 var EditModal = class extends import_obsidian.Modal {
   constructor(app, heading, value, multiline, done) {
     super(app);
@@ -749,17 +752,35 @@ var ImagePreview = class extends import_obsidian.Modal {
 };
 function appearance(el, plugin) {
   el.addClass("qlm-appearance");
-  el.createEl("h3", { text: "\u753B\u5E03\u4E0E\u8282\u70B9" });
+  new import_obsidian.Setting(el).setName("\u753B\u5E03\u4E0E\u8282\u70B9").setHeading();
   const update = async () => {
     await plugin.persist();
-    plugin.app.workspace.getLeavesOfType(VIEW).forEach((l) => l.view.render());
+    for (const leaf of plugin.app.workspace.getLeavesOfType(VIEW)) {
+      if (leaf.view instanceof MindMapView) leaf.view.render();
+    }
+  };
+  const addSlider = (setting, key, min, max, step, fallback) => {
+    setting.addSlider((slider) => {
+      slider.setLimits(min, max, step).setValue(plugin.prefs[key] || fallback);
+      if (!(0, import_obsidian.requireApiVersion)("1.13.0")) {
+        const input = slider.sliderEl;
+        const value = setting.controlEl.createEl("output", { text: input.value });
+        input.addEventListener("input", () => {
+          value.value = input.value;
+        });
+      }
+      slider.onChange(async (value) => {
+        plugin.prefs[key] = value;
+        await update();
+      });
+    });
   };
   const schemes = el.createDiv("qlm-palettes");
   for (const [id, scheme] of Object.entries(palettes)) {
     const card = schemes.createEl("button", { cls: "qlm-palette-card", attr: { "aria-pressed": String((plugin.prefs.palette || "theme") === id) } });
     card.createSpan({ text: scheme.name });
     const dots = card.createSpan("qlm-palette-dots");
-    for (const color of scheme.colors) dots.createSpan({ attr: { style: `background:${color}` } });
+    for (const color of scheme.colors) dots.createSpan().setCssStyles({ backgroundColor: color });
     card.addEventListener("click", async () => {
       plugin.prefs.palette = id;
       await update();
@@ -795,11 +816,8 @@ function appearance(el, plugin) {
     plugin.prefs.taskProgressBar = value;
     await update();
   }));
-  new import_obsidian.Setting(el).setName("\u8282\u70B9\u5B57\u53F7").addSlider((v) => v.setLimits(11, 24, 1).setValue(plugin.prefs.fontSize || 13).setDynamicTooltip().onChange(async (n) => {
-    plugin.prefs.fontSize = n;
-    await update();
-  }));
-  el.createEl("h3", { text: "\u8FDE\u63A5\u7EBF" });
+  addSlider(new import_obsidian.Setting(el).setName("\u8282\u70B9\u5B57\u53F7"), "fontSize", 11, 24, 1, 13);
+  new import_obsidian.Setting(el).setName("\u8FDE\u63A5\u7EBF").setHeading();
   new import_obsidian.Setting(el).setName("\u8FDE\u7EBF\u989C\u8272\u6A21\u5F0F").setDesc("\u81EA\u52A8\u53CD\u5DEE\u4F1A\u968F\u5B9E\u9645\u753B\u5E03\u80CC\u666F\u66F4\u65B0\uFF1B\u53CD\u8272\u5728\u7070\u8272\u80CC\u666F\u4E0A\u4F1A\u81EA\u52A8\u589E\u5F3A\u5BF9\u6BD4\u3002").addDropdown((d) => d.addOptions({ auto: "\u81EA\u52A8\u53CD\u5DEE\uFF08\u63A8\u8350\uFF09", inverse: "\u80CC\u666F\u53CD\u8272", custom: "\u81EA\u5B9A\u4E49\u989C\u8272" }).setValue(plugin.prefs.lineMode || "auto").onChange(async (value) => {
     plugin.prefs.lineMode = value;
     await update();
@@ -809,10 +827,7 @@ function appearance(el, plugin) {
     plugin.prefs.lineMode = "custom";
     await update();
   }));
-  new import_obsidian.Setting(el).setName("\u8FDE\u7EBF\u7C97\u7EC6").setDesc("\u7F29\u653E\u753B\u5E03\u65F6\u4FDD\u6301\u5C4F\u5E55\u4E0A\u7684\u7EBF\u6761\u7C97\u7EC6\u3002").addSlider((c) => c.setLimits(1, 5, 0.5).setValue(plugin.prefs.lineWidth || 2).setDynamicTooltip().onChange(async (value) => {
-    plugin.prefs.lineWidth = value;
-    await update();
-  }));
+  addSlider(new import_obsidian.Setting(el).setName("\u8FDE\u7EBF\u7C97\u7EC6").setDesc("\u7F29\u653E\u753B\u5E03\u65F6\u4FDD\u6301\u5C4F\u5E55\u4E0A\u7684\u7EBF\u6761\u7C97\u7EC6\u3002"), "lineWidth", 1, 5, 0.5, 2);
   new import_obsidian.Setting(el).setName("\u8FDE\u7EBF\u5F62\u72B6").addDropdown((d) => d.addOptions({ curve: "\u5E73\u6ED1\u66F2\u7EBF", straight: "\u76F4\u7EBF", elbow: "\u6298\u7EBF" }).setValue(plugin.prefs.lineShape || "curve").onChange(async (value) => {
     plugin.prefs.lineShape = value;
     await update();
@@ -901,7 +916,7 @@ var MindMapPlugin = class extends import_obsidian.Plugin {
     this.enterImmersive(leaf);
   }
   enterImmersive(leaf) {
-    if (this.isImmersive(leaf) || this.app.workspace.activeLeaf !== leaf || leaf.view.getViewType() !== VIEW) return;
+    if (this.isImmersive(leaf) || this.app.workspace.getActiveViewOfType(MindMapView)?.leaf !== leaf) return;
     this.exitImmersive();
     const { leftSplit, rightSplit } = this.app.workspace;
     this.immersive = { owner: leaf, leftCollapsed: leftSplit.collapsed, rightCollapsed: rightSplit.collapsed };
@@ -924,6 +939,7 @@ var MindMapPlugin = class extends import_obsidian.Plugin {
   }
   refreshImmersiveButtons() {
     this.app.workspace.getLeavesOfType(VIEW).forEach((leaf) => {
+      if (!(leaf.view instanceof MindMapView)) return;
       const el = leaf.view.contentEl.querySelector(".qlm-immersive-toggle");
       const active = this.isImmersive(leaf);
       if (el) {
@@ -964,7 +980,7 @@ var MindMapPlugin = class extends import_obsidian.Plugin {
       menu.addItem((i) => i.setTitle("QL Mind Map\uFF1A\u5BFC\u5165\u526F\u672C").setIcon("git-branch").onClick(() => this.importFile(file).catch(reportError)));
     }));
     this.registerEvent(this.app.workspace.on("file-open", () => this.autoOpenMaps()));
-    let lastActive = this.app.workspace.activeLeaf;
+    let lastActive = this.app.workspace.getActiveViewOfType(MindMapView)?.leaf ?? null;
     this.registerEvent(this.app.workspace.on("active-leaf-change", (leaf) => {
       if (this.immersive && leaf !== this.immersive.owner) this.exitImmersive();
       if (leaf && leaf !== lastActive) {
@@ -979,8 +995,8 @@ var MindMapPlugin = class extends import_obsidian.Plugin {
     }));
     this.app.workspace.onLayoutReady(() => {
       this.autoOpenMaps();
-      const leaf = this.app.workspace.activeLeaf;
-      if (leaf?.view.getViewType() === VIEW) this.enterImmersive(leaf);
+      const view = this.app.workspace.getActiveViewOfType(MindMapView);
+      if (view) this.enterImmersive(view.leaf);
     });
     this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
       if (this.prefs.files[oldPath]) {
@@ -1055,7 +1071,12 @@ var MindMapPlugin = class extends import_obsidian.Plugin {
     const target = leaf || this.app.workspace.getLeaf(false);
     this.sourceLeaves.delete(target);
     await target.setViewState({ type: VIEW, state: { file: file.path }, active: true });
-    await this.app.workspace.revealLeaf(target);
+    if ((0, import_obsidian.requireApiVersion)("1.7.2")) {
+      await this.app.workspace.revealLeaf(target);
+    } else {
+      this.app.workspace.setActiveLeaf(target, { focus: true });
+    }
+    if (!(target.view instanceof MindMapView)) throw new Error("\u5BFC\u56FE\u89C6\u56FE\u672A\u80FD\u52A0\u8F7D\u3002");
     this.enterImmersive(target);
     target.view.contentEl.focus({ preventScroll: true });
     return target.view;
@@ -1076,8 +1097,8 @@ var MindMapSettings = class extends import_obsidian.PluginSettingTab {
   display() {
     const { containerEl: el } = this;
     el.empty();
-    el.createEl("h2", { text: "QL Mind Map" });
     el.createEl("p", { text: "\u7528\u601D\u7EF4\u5BFC\u56FE\u6574\u7406\u60F3\u6CD5\u3001\u89C4\u5212\u9879\u76EE\u4E0E\u5B89\u6392\u751F\u6D3B\u3002\u652F\u6301\u81EA\u7531\u62D6\u52A8\u3001\u5F85\u529E\u8FDB\u5EA6\u3001\u8DE8\u5206\u652F\u5173\u7CFB\u7EBF\uFF0C\u4EE5\u53CA\u5907\u6CE8\u3001\u56FE\u7247\u548C\u7B14\u8BB0\u53CC\u94FE\uFF1B\u63D0\u4F9B\u4E13\u6CE8\u89C6\u56FE\u4E0E\u591A\u79CD\u914D\u8272\u3002\u5185\u5BB9\u4FDD\u5B58\u5728\u672C\u5730 Markdown \u6587\u4EF6\u4E2D\uFF0C\u968F\u65F6\u53EF\u4EE5\u56DE\u5230\u7B14\u8BB0\u7EE7\u7EED\u7F16\u8F91\u3002" });
+    new import_obsidian.Setting(el).setName("\u6587\u4EF6\u4E0E\u6253\u5F00\u65B9\u5F0F").setHeading();
     new import_obsidian.Setting(el).setName("\u9ED8\u8BA4\u4FDD\u5B58\u6587\u4EF6\u5939").setDesc("\u65B0\u5EFA\u8111\u56FE\u4FDD\u5B58\u5728\u6B64\u6587\u4EF6\u5939\u3002\u53EF\u9009\u62E9\u5DF2\u6709\u6587\u4EF6\u5939\uFF0C\u6216\u8F93\u5165\u65B0\u8DEF\u5F84\uFF1B\u7559\u7A7A\u4FDD\u5B58\u5230\u4ED3\u5E93\u6839\u76EE\u5F55\u3002").addText((t) => t.setPlaceholder("\u4F8B\u5982\uFF1A\u7B14\u8BB0/\u601D\u7EF4\u5BFC\u56FE").setValue(this.plugin.prefs.folder).onChange(async (value) => {
       this.plugin.prefs.folder = value.trim().replace(/^\/+|\/+$/g, "");
       await this.plugin.persist();
@@ -1090,7 +1111,7 @@ var MindMapSettings = class extends import_obsidian.PluginSettingTab {
       this.plugin.prefs.autoOpen = value;
       await this.plugin.persist();
     }));
-    appearance(el, this.plugin);
+    appearance(el.createDiv(), this.plugin);
     el.createEl("p", { cls: "setting-item-description", text: "\u7B2C\u4E00\u6B21\u4F7F\u7528\uFF1F\u6253\u5F00\u5BFC\u56FE\u53F3\u4E0A\u89D2\u201C\u22EF \u2192 \u64CD\u4F5C\u8BF4\u660E\u201D\uFF0C\u53EF\u6309\u529F\u80FD\u67E5\u770B\u548C\u641C\u7D22\u3002\u5F53\u524D\u7248\u672C\uFF1A" + this.plugin.manifest.version });
   }
 };
@@ -1105,10 +1126,15 @@ var MindMapView = class extends import_obsidian.FileView {
     this.scope.register(["Shift"], "Enter", (event) => {
       if (this.parentKey(event)) return false;
     });
-    this.scope.register(null, null, (event) => {
+    const combinations = [[]];
+    for (const modifier of ["Ctrl", "Meta", "Alt", "Shift"]) {
+      combinations.push(...combinations.map((keys) => [...keys, modifier]));
+    }
+    const handleKey = (event) => {
       this.keydown(event);
       if (event.defaultPrevented) return false;
-    });
+    };
+    for (const keys of combinations) this.scope.register(keys, null, handleKey);
   }
   doc = parse("");
   selection = /* @__PURE__ */ new Set();
@@ -1525,8 +1551,11 @@ var MindMapView = class extends import_obsidian.FileView {
     svg.createSvg("path", { attr: { d: `M ${sx} ${sy} C ${sx + dir * bend} ${sy}, ${tx - dir * bend} ${ty}, ${tx} ${ty}` } });
     svg.createSvg("path", { attr: { d: `M ${tx - dir * 9} ${ty - 5} L ${tx} ${ty} L ${tx - dir * 9} ${ty + 5}` } });
     const hint = this.canvas.createDiv({ cls: "qlm-relation-preview-hint", text: target ? "\u70B9\u51FB\u8FDE\u63A5\u5230\u300C" + (target.getAttribute("aria-label") || "\u8282\u70B9") + "\u300D" : "\u9009\u62E9\u76EE\u6807\u8282\u70B9 \xB7 Esc \u53D6\u6D88" });
-    hint.style.left = Math.max(8, Math.min(this.canvas.clientWidth - hint.offsetWidth - 8, point.x - bounds.left + 14)) + "px";
-    hint.style.top = Math.max(8, Math.min(this.canvas.clientHeight - hint.offsetHeight - 8, point.y - bounds.top + 18)) + "px";
+    setPosition(
+      hint,
+      Math.max(8, Math.min(this.canvas.clientWidth - hint.offsetWidth - 8, point.x - bounds.left + 14)),
+      Math.max(8, Math.min(this.canvas.clientHeight - hint.offsetHeight - 8, point.y - bounds.top + 18))
+    );
   }
   newRelation(from, to) {
     if (!locate(this.doc, from) || !locate(this.doc, to) || from === to) return;
@@ -1756,8 +1785,7 @@ var MindMapView = class extends import_obsidian.FileView {
       });
       path.createSvg("title").textContent = r.label || "\u70B9\u51FB\u6DFB\u52A0\u6807\u7B7E";
       const handle = button(this.relationLabels, "", () => this.selectRelation(r.id), "\u70B9\u51FB\u9009\u4E2D\uFF0CDelete \u5220\u9664\u5173\u7CFB\u7EBF\uFF1B\u62D6\u52A8\u8C03\u6574\uFF1B\u53CC\u51FB\u6062\u590D\u9ED8\u8BA4", "qlm-relation-handle");
-      handle.style.left = mx + "px";
-      handle.style.top = my + "px";
+      setPosition(handle, mx, my);
       handle.dataset.relationId = r.id;
       handle.addEventListener("pointerdown", (e) => this.dragRelation(r, e));
       handle.addEventListener("dblclick", (e) => {
@@ -1769,8 +1797,7 @@ var MindMapView = class extends import_obsidian.FileView {
       });
       if (r.label) {
         const label = button(this.relationLabels, r.label + (hidden ? " \xB7 \u5C55\u5F00" : ""), () => hidden ? this.revealRelation(r) : this.editRelation(r), "\u5173\u7CFB\uFF1A" + r.label, "qlm-relation-label");
-        label.style.left = mx + "px";
-        label.style.top = my - 22 + "px";
+        setPosition(label, mx, my - 22);
         label.addEventListener("pointerdown", (e) => e.stopPropagation());
       }
     }
@@ -1778,8 +1805,7 @@ var MindMapView = class extends import_obsidian.FileView {
     for (const [id, items] of badges) {
       const b = box(id);
       const badge = button(this.relationLabels, `\u2197 ${items.length}`, () => this.revealRelation(items[0]), "\u5C55\u5F00\u9690\u85CF\u8282\u70B9\u7684\u5173\u7CFB", "qlm-relation-badge");
-      badge.style.left = b.x + b.w + "px";
-      badge.style.top = b.y - 18 + "px";
+      setPosition(badge, b.x + b.w, b.y - 18);
       badge.addEventListener("pointerdown", (e) => e.stopPropagation());
     }
   }
@@ -1850,12 +1876,14 @@ var MindMapView = class extends import_obsidian.FileView {
     if (!this.selection.has(this.selected)) this.selection.clear();
     this.selection = new Set([...this.selection].filter((id) => locate(this.doc, id)));
     this.contentEl.dataset.theme = this.plugin.prefs.theme;
-    for (const [key, css] of [["background", "--ql-bg"], ["surface", "--ql-surface"], ["ink", "--ql-ink"]]) {
-      const value = this.plugin.prefs[key];
-      if (value && /^#[0-9a-f]{6}$/i.test(value)) this.contentEl.style.setProperty(css, value);
-      else this.contentEl.style.removeProperty(css);
-    }
-    this.contentEl.style.setProperty("--ql-font-size", (this.plugin.prefs.fontSize || 13) + "px");
+    const prefs = this.plugin.prefs;
+    const customColor = (value) => value && /^#[0-9a-f]{6}$/i.test(value) ? value : "";
+    this.contentEl.setCssProps({
+      "--ql-bg": customColor(prefs.background),
+      "--ql-surface": customColor(prefs.surface),
+      "--ql-ink": customColor(prefs.ink),
+      "--ql-font-size": (prefs.fontSize || 13) + "px"
+    });
     this.applyLineStyle();
     this.renderToolbar();
     this.renderBreadcrumb();
@@ -1866,13 +1894,15 @@ var MindMapView = class extends import_obsidian.FileView {
     if (!this.contentEl.isConnected) return;
     const p = this.plugin.prefs;
     const bg = this.contentEl.win.getComputedStyle(this.contentEl).backgroundColor;
-    this.contentEl.style.setProperty("--ql-edge", lineColor(bg, p.lineMode, p.lineColor));
-    this.contentEl.style.setProperty("--ql-fold-border", lineColor(bg));
-    this.contentEl.style.setProperty("--ql-fold-ink", contrast(rgb(bg), [255, 255, 255]) > contrast(rgb(bg), [0, 0, 0]) ? "#ffffff" : "#202124");
-    this.applyPalette();
     const width = Math.max(1, Math.min(5, p.lineWidth || 2));
-    this.contentEl.style.setProperty("--ql-edge-width", String(width));
-    this.contentEl.style.setProperty("--ql-edge-dash", p.linePattern === "dash" ? `${width * 4} ${width * 3}` : p.linePattern === "dot" ? `0 ${width * 3}` : "none");
+    this.contentEl.setCssProps({
+      "--ql-edge": lineColor(bg, p.lineMode, p.lineColor),
+      "--ql-fold-border": lineColor(bg),
+      "--ql-fold-ink": contrast(rgb(bg), [255, 255, 255]) > contrast(rgb(bg), [0, 0, 0]) ? "#ffffff" : "#202124",
+      "--ql-edge-width": String(width),
+      "--ql-edge-dash": p.linePattern === "dash" ? `${width * 4} ${width * 3}` : p.linePattern === "dot" ? `0 ${width * 3}` : "none"
+    });
+    this.applyPalette();
   }
   applyPalette() {
     if (!this.world || !this.doc) return;
@@ -1889,15 +1919,14 @@ var MindMapView = class extends import_obsidian.FileView {
     this.world.querySelectorAll(".qlm-node").forEach((el) => {
       const color = byId.get(el.dataset.nodeId);
       const n = nodesById.get(el.dataset.nodeId);
-      el.style.removeProperty("--ql-branch");
-      if (color) el.style.setProperty("--ql-branch", color);
+      el.setCssProps({ "--ql-branch": color || "" });
       el.toggleClass("has-palette", !!color && !n?.color);
       el.toggleClass("has-palette-fill", !!color && !this.plugin.prefs.surface);
     });
+    const auto = !this.plugin.prefs.lineMode || this.plugin.prefs.lineMode === "auto";
     this.world.querySelectorAll(".qlm-edges path").forEach((el) => {
       const color = byId.get(el.dataset.color || el.dataset.to);
-      if (color && (!this.plugin.prefs.lineMode || this.plugin.prefs.lineMode === "auto")) el.style.stroke = color;
-      else el.style.removeProperty("stroke");
+      el.setCssStyles({ stroke: auto && color ? color : "" });
     });
   }
   renderToolbar() {
@@ -2023,13 +2052,12 @@ var MindMapView = class extends import_obsidian.FileView {
       const draw = (items, parent, depth) => {
         for (const item of items) {
           const row = parent.createDiv("qlm-outline-row");
-          row.style.paddingLeft = depth * 28 + "px";
+          row.setCssStyles({ paddingLeft: depth * 28 + "px" });
           this.makeNode(item.n, row);
           draw(item.children, parent, depth + 1);
         }
       };
       draw(tree, list, 0);
-      this.world.style.transform = "";
       this.size = { w: 800, h: list.offsetHeight };
       this.animateDrop();
       this.applyPalette();
@@ -2075,11 +2103,7 @@ var MindMapView = class extends import_obsidian.FileView {
     }
     const layout = layoutTree(roots, sizes, this.freeLayout ? this.positions : {}, this.foldOffsets);
     multiline.forEach(({ title, value }) => title.toggleClass("is-multiline", value));
-    for (const n of layout.nodes) {
-      const el = elements.get(n.id);
-      el.style.left = n.x + "px";
-      el.style.top = n.y + "px";
-    }
+    for (const n of layout.nodes) setPosition(elements.get(n.id), n.x, n.y);
     for (const edge of layout.edges) {
       const [a, b, c, d] = edge.points;
       svg.createSvg("path", { attr: { class: edge.stem ? "qlm-edge-stem" + (edge.color ? " qlm-edge-outgoing" : "") : "", d: edgePath(a, b, c, d, edge.stem ? "straight" : this.plugin.prefs.lineShape), "data-from": edge.from, "data-to": edge.to, ...edge.color ? { "data-color": edge.color } : {}, "data-points": edge.points.join(",") } });
@@ -2087,8 +2111,7 @@ var MindMapView = class extends import_obsidian.FileView {
     this.size = layout.size;
     svg.setAttribute("width", String(this.size.w));
     svg.setAttribute("height", String(this.size.h));
-    this.world.style.width = this.size.w + "px";
-    this.world.style.height = this.size.h + "px";
+    this.world.setCssStyles({ width: this.size.w + "px", height: this.size.h + "px" });
     this.canvas.querySelector(".qlm-zoom-controls")?.remove();
     const controls = this.canvas.createDiv("qlm-zoom-controls");
     button(controls, "\u2212", () => this.zoomAt(this.zoom / 1.2), "\u7F29\u5C0F");
@@ -2121,9 +2144,7 @@ var MindMapView = class extends import_obsidian.FileView {
     this.finishLayoutAnimation = () => {
       active = false;
       win.cancelAnimationFrame(frame);
-      nodes.forEach((el) => {
-        el.style.transform = "";
-      });
+      nodes.forEach((el) => el.setCssStyles({ transform: "" }));
       paths.forEach(({ path, points: [a, b, c, d] }) => path.setAttribute("d", edgePath(a, b, c, d, path.classList.contains("qlm-edge-stem") ? "straight" : this.plugin.prefs.lineShape)));
       this.finishLayoutAnimation = void 0;
       this.renderRelations();
@@ -2133,7 +2154,7 @@ var MindMapView = class extends import_obsidian.FileView {
       const remaining = Math.pow(1 - Math.min(1, (now - start) / 260), 3);
       nodes.forEach((el) => {
         const offset = offsets.get(el.dataset.nodeId);
-        if (offset) el.style.transform = remaining ? `translate(${offset.x * remaining}px, ${offset.y * remaining}px)` : "";
+        if (offset) el.setCssStyles({ transform: remaining ? `translate(${offset.x * remaining}px, ${offset.y * remaining}px)` : "" });
       });
       for (const { path, points: [a, b, c, d] } of paths) {
         const from = offsets.get(path.dataset.from), to = offsets.get(path.dataset.to);
@@ -2148,16 +2169,19 @@ var MindMapView = class extends import_obsidian.FileView {
   makeNode(n, parent, measure = true) {
     const el = parent.createDiv({ cls: "qlm-node", attr: { "data-node-id": n.id, role: "treeitem", "aria-label": n.text || "\u7A7A\u8282\u70B9", "aria-selected": String(this.isSelected(n.id)), tabindex: "-1" } });
     if (this.widths[n.id]) {
-      el.style.width = Math.max(64, Math.min(600, this.widths[n.id])) + "px";
-      el.style.maxWidth = "none";
+      el.addClass("has-custom-width");
+      el.setCssStyles({ width: Math.max(64, Math.min(600, this.widths[n.id])) + "px" });
     }
     el.toggleClass("is-root", this.doc.roots.some((root) => root.id === n.id));
     el.toggleClass("is-selected", this.isSelected(n.id));
-    if (n.color && /^#[0-9a-f]{3,8}$|^(red|blue|green|yellow|purple|orange|pink|gray)$/i.test(n.color)) el.style.setProperty("--node-accent", n.color);
+    if (n.color && /^#[0-9a-f]{3,8}$|^(red|blue|green|yellow|purple|orange|pink|gray)$/i.test(n.color)) el.setCssProps({ "--node-accent": n.color });
     this.renderTask(n, el);
     const title = el.createDiv("qlm-node-title");
     const marker = nodeMarker(n);
-    if (marker) title.createSpan({ text: "\u25CF", cls: "qlm-marker-dot", attr: { title: markers[marker].label + "\u6807\u8BB0", "aria-label": markers[marker].label + "\u6807\u8BB0", style: "--ql-marker:" + markers[marker].color } });
+    if (marker) {
+      const label = markers[marker].label + "\u6807\u8BB0";
+      title.createSpan({ text: "\u25CF", cls: "qlm-marker-dot", attr: { title: label, "aria-label": label } }).setCssProps({ "--ql-marker": markers[marker].color });
+    }
     this.renderInline(title, n.text || "\u7A7A\u8282\u70B9");
     const images = this.images(n);
     if (images.length) {
@@ -2368,11 +2392,10 @@ var MindMapView = class extends import_obsidian.FileView {
     const style = button(bar, "\u6837\u5F0F", () => {
     }, "\u8282\u70B9\u6837\u5F0F");
     style.addEventListener("click", (e) => this.colorMenu(n, e));
-    bar.style.maxWidth = Math.max(0, c.width - 16) + "px";
+    bar.setCssStyles({ maxWidth: Math.max(0, c.width - 16) + "px" });
     const x = Math.max(8, Math.min(c.width - bar.offsetWidth - 8, r.left - c.left + (r.width - bar.offsetWidth) / 2));
     const above = r.top - c.top - bar.offsetHeight - 10;
-    bar.style.left = x + "px";
-    bar.style.top = Math.max(8, Math.min(c.height - bar.offsetHeight - 8, above >= 8 ? above : r.bottom - c.top + 10)) + "px";
+    setPosition(bar, x, Math.max(8, Math.min(c.height - bar.offsetHeight - 8, above >= 8 ? above : r.bottom - c.top + 10)));
   }
   paintSelection() {
     this.world.querySelectorAll(".qlm-node").forEach((el) => {
@@ -2416,7 +2439,7 @@ var MindMapView = class extends import_obsidian.FileView {
       moved = true;
       const x = Math.max(bounds.left, Math.min(bounds.right, event.clientX)), y = Math.max(bounds.top, Math.min(bounds.bottom, event.clientY));
       const rect = { left: Math.min(start.x, x), right: Math.max(start.x, x), top: Math.min(start.y, y), bottom: Math.max(start.y, y) };
-      Object.assign(box.style, { left: rect.left - bounds.left + "px", top: rect.top - bounds.top + "px", width: rect.right - rect.left + "px", height: rect.bottom - rect.top + "px" });
+      box.setCssStyles({ left: rect.left - bounds.left + "px", top: rect.top - bounds.top + "px", width: rect.right - rect.left + "px", height: rect.bottom - rect.top + "px" });
       this.selection = new Set(e.shiftKey ? previous : []);
       items.forEach((item) => {
         if (intersects(rect, item.rect)) this.selection.add(item.id);
@@ -2477,11 +2500,8 @@ var MindMapView = class extends import_obsidian.FileView {
     const originalMinWidth = edited.el.style.minWidth;
     const paths = Array.from(this.world.querySelectorAll(".qlm-edges path")).map((path) => ({ path, original: path.getAttribute("d"), points: path.dataset.points.split(",").map(Number) }));
     this.restoreEditLayout = () => {
-      edited.el.style.minWidth = originalMinWidth;
-      nodes.forEach((n) => {
-        n.el.style.left = n.x + "px";
-        n.el.style.top = n.y + "px";
-      });
+      edited.el.setCssStyles({ minWidth: originalMinWidth });
+      nodes.forEach((n) => setPosition(n.el, n.x, n.y));
       paths.forEach(({ path, original, points }) => {
         path.setAttribute("d", original);
         path.dataset.points = points.join(",");
@@ -2495,8 +2515,7 @@ var MindMapView = class extends import_obsidian.FileView {
       const shifts = new Map(nodes.map((n) => [n.id, { x: (descendants.has(n.id) ? dw : 0) + (avoidance.get(n.id)?.x || 0), y: (descendants.has(n.id) ? dh / 2 : 0) + (avoidance.get(n.id)?.y || 0) }]));
       nodes.forEach((n) => {
         const shift = shifts.get(n.id);
-        n.el.style.left = n.x + shift.x + "px";
-        n.el.style.top = n.y + shift.y + "px";
+        setPosition(n.el, n.x + shift.x, n.y + shift.y);
       });
       for (const { path, points: [a, b, c, d] } of paths) {
         const from = shifts.get(path.dataset.from), to = shifts.get(path.dataset.to);
@@ -2523,17 +2542,18 @@ var MindMapView = class extends import_obsidian.FileView {
     this.selected = id;
     const input = el.createEl("textarea", { cls: "qlm-inline-editor", attr: { "aria-label": "\u7F16\u8F91\u8282\u70B9\u6587\u5B57", rows: "1", spellcheck: "false" } });
     input.value = initial ?? n.text;
-    input.style.width = Math.max(120, title.offsetWidth) + "px";
+    const inputWidth = Math.max(120, title.offsetWidth);
+    input.setCssStyles({ width: inputWidth + "px" });
     const style = this.contentEl.win.getComputedStyle(el);
-    if (!this.outline) el.style.minWidth = Math.max(el.offsetWidth, parseFloat(input.style.width) + parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) + 2) + "px";
+    if (!this.outline) el.setCssStyles({ minWidth: Math.max(el.offsetWidth, inputWidth + parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) + 2) + "px" });
     title.hidden = true;
     el.addClass("is-editing");
     this.inlineEditor = { id, input, title, node: el, original: n.text };
     this.renderQuickTools();
     const resize = () => {
       this.finishLayoutAnimation?.();
-      input.style.height = "0";
-      input.style.height = Math.max(22, input.scrollHeight) + "px";
+      input.setCssStyles({ height: "" });
+      input.setCssStyles({ height: Math.max(22, input.scrollHeight) + "px" });
       updateLayout();
     };
     input.addEventListener("input", resize);
@@ -2679,7 +2699,7 @@ var MindMapView = class extends import_obsidian.FileView {
     for (const [kind, m] of Object.entries(markers)) {
       const active = nodes.length > 0 && nodes.every((n) => nodeMarker(n) === kind);
       const control = button(group, "\u25CF", () => this.mark(kind), m.label + "\u6807\u8BB0\uFF08\u518D\u6B21\u70B9\u51FB\u53D6\u6D88\uFF09", "qlm-marker-button" + (active ? " is-active" : ""));
-      control.style.setProperty("--ql-marker", m.color);
+      control.setCssProps({ "--ql-marker": m.color });
       control.setAttr("aria-label", m.label + "\u6807\u8BB0");
       control.setAttr("aria-pressed", String(active));
       control.disabled = !nodes.length;
@@ -2832,7 +2852,7 @@ var MindMapView = class extends import_obsidian.FileView {
   transform() {
     if (!this.world || this.outline) return;
     this.scheduleViewSave();
-    this.world.style.transform = `translate(${this.pan.x}px, ${this.pan.y}px) scale(${this.zoom})`;
+    this.world.setCssStyles({ transform: `translate(${this.pan.x}px, ${this.pan.y}px) scale(${this.zoom})` });
     const label = this.canvas.querySelector(".qlm-zoom-label");
     if (label) label.textContent = Math.round(this.zoom * 100) + "%";
     this.renderQuickTools();
@@ -2906,7 +2926,6 @@ var MindMapView = class extends import_obsidian.FileView {
     const sourceRect = nodeEl?.getBoundingClientRect();
     const zoom = this.outline ? 1 : this.zoom;
     const movingEdges = Array.from(this.world.querySelectorAll(".qlm-edges path")).filter((path) => source && (this.freeLayout || excluded.has(path.dataset.from) || excluded.has(path.dataset.to))).map((path) => ({ path, original: path.getAttribute("d"), points: path.dataset.points.split(",").map(Number) }));
-    const movingChildren = Array.from(this.world.querySelectorAll(".qlm-node")).filter((el) => el.dataset.nodeId !== source && excluded.has(el.dataset.nodeId)).map((el) => ({ el, transform: el.style.transform }));
     const parentIds = /* @__PURE__ */ new Map();
     const indexParents = (nodes, parent) => {
       for (const n of nodes) {
@@ -2916,6 +2935,7 @@ var MindMapView = class extends import_obsidian.FileView {
     };
     indexParents(this.doc.roots, null);
     const previewNodes = Array.from(this.world.querySelectorAll(".qlm-node")).map((el) => ({ el, transform: el.style.transform, id: el.dataset.nodeId, parent: parentIds.get(el.dataset.nodeId) || null, x: parseFloat(el.style.left), y: parseFloat(el.style.top), w: el.offsetWidth + 36, h: el.offsetHeight }));
+    const movingChildren = previewNodes.filter(({ id }) => id !== source && excluded.has(id));
     const boxes = () => Array.from(this.world.querySelectorAll(".qlm-node")).map((el) => {
       const r = el.getBoundingClientRect();
       const id = el.dataset.nodeId;
@@ -2932,14 +2952,14 @@ var MindMapView = class extends import_obsidian.FileView {
         this.transform();
         frame = win.requestAnimationFrame(paint);
       }
-      ghost.style.transform = `translate(${pointer.x - bounds.left - (start.x - sourceRect.left)}px, ${pointer.y - bounds.top - (start.y - sourceRect.top)}px) scale(${zoom})`;
+      ghost.setCssStyles({ transform: `translate(${pointer.x - bounds.left - (start.x - sourceRect.left)}px, ${pointer.y - bounds.top - (start.y - sourceRect.top)}px) scale(${zoom})` });
       const dx = (pointer.x - start.x - (this.pan.x - pan.x)) / zoom, dy = (pointer.y - start.y - (this.pan.y - pan.y)) / zoom;
       const stableBoxes = previewNodes.map((n) => ({ id: n.id, parent: n.parent, left: bounds.left + this.pan.x + n.x * zoom, top: bounds.top + this.pan.y + n.y * zoom, width: (n.w - 36) * zoom, height: n.h * zoom }));
       const freeDrop = this.freeLayout && !this.outline && !pointer.alt ? resolveFreeDrop(pointer.x, pointer.y, stableBoxes, excluded, 12, intent?.id) : null;
       const shifts = new Map([...excluded].map((id) => [id, { x: dx, y: dy }]));
       previewNodes.forEach(({ el, id, transform }) => {
         const shift = shifts.get(id);
-        if (id !== source) el.style.transform = shift ? `translate(${shift.x}px, ${shift.y}px)` : transform;
+        if (id !== source) el.setCssStyles({ transform: shift ? `translate(${shift.x}px, ${shift.y}px)` : transform });
       });
       for (const { path, points: [a, b, c, d] } of movingEdges) {
         const from = shifts.get(path.dataset.from), to = shifts.get(path.dataset.to);
@@ -2958,15 +2978,20 @@ var MindMapView = class extends import_obsidian.FileView {
         const r = target.getBoundingClientRect();
         if (intent.position === "child") target.addClass("is-drop-target");
         else {
-          indicator.style.left = r.left - bounds.left - 5 + "px";
-          indicator.style.top = (intent.position === "before" ? r.top - 8 : r.bottom + 8) - bounds.top + "px";
-          indicator.style.width = r.width + 10 + "px";
+          indicator.setCssStyles({
+            left: r.left - bounds.left - 5 + "px",
+            top: (intent.position === "before" ? r.top - 8 : r.bottom + 8) - bounds.top + "px",
+            width: r.width + 10 + "px"
+          });
         }
         const title = locate(this.doc, intent.id)?.node.text || "\u7A7A\u8282\u70B9";
         hint.textContent = intent.position === "child" ? `\u79FB\u5165\u300C${title}\u300D` : `\u63D2\u5230\u300C${title}\u300D${intent.position === "before" ? "\u524D\u9762" : "\u540E\u9762"}`;
       } else hint.textContent = this.freeLayout ? "\u62D6\u5230\u76EE\u6807\u8282\u70B9\u4E0A\u79FB\u5165 \xB7 Option \u4EC5\u79FB\u52A8 \xB7 Esc \u53D6\u6D88" : "\u79FB\u5230\u540C\u7EA7\u7A7A\u9699\u6392\u5E8F \xB7 \u79FB\u5230\u8282\u70B9\u53F3\u4FA7\u53EF\u79FB\u5165 \xB7 Esc \u53D6\u6D88";
-      hint.style.left = Math.max(8, Math.min(bounds.width - hint.offsetWidth - 8, pointer.x - bounds.left + 16)) + "px";
-      hint.style.top = Math.max(8, Math.min(bounds.height - 36, pointer.y - bounds.top + 24)) + "px";
+      setPosition(
+        hint,
+        Math.max(8, Math.min(bounds.width - hint.offsetWidth - 8, pointer.x - bounds.left + 16)),
+        Math.max(8, Math.min(bounds.height - 36, pointer.y - bounds.top + 24))
+      );
     };
     const begin = () => {
       dragging = true;
@@ -2981,11 +3006,8 @@ var MindMapView = class extends import_obsidian.FileView {
       ghost.removeAttribute("role");
       ghost.setAttribute("aria-hidden", "true");
       ghost.querySelectorAll("button").forEach((el) => el.remove());
-      ghost.style.left = "0";
-      ghost.style.top = "0";
-      ghost.style.width = nodeEl.offsetWidth + "px";
-      ghost.style.minWidth = nodeEl.offsetWidth + "px";
-      ghost.style.maxWidth = "none";
+      const width = nodeEl.offsetWidth + "px";
+      ghost.setCssStyles({ left: "", top: "", width, minWidth: width });
       this.canvas.appendChild(ghost);
       movingChildren.forEach(({ el }) => el.addClass("is-branch-moving"));
       indicator = this.canvas.createDiv({ cls: "qlm-drop-line", attr: { "aria-hidden": "true" } });
@@ -3055,13 +3077,8 @@ var MindMapView = class extends import_obsidian.FileView {
       document.removeEventListener("pointercancel", cancel);
       document.removeEventListener("keydown", escape, true);
       win.removeEventListener("blur", cancel);
-      movingChildren.forEach(({ el, transform }) => {
-        el.style.transform = transform;
-        el.removeClass("is-branch-moving");
-      });
-      previewNodes.forEach(({ el, transform }) => {
-        el.style.transform = transform;
-      });
+      movingChildren.forEach(({ el }) => el.removeClass("is-branch-moving"));
+      previewNodes.forEach(({ el, transform }) => el.setCssStyles({ transform }));
       movingEdges.forEach(({ path, original }) => path.setAttribute("d", original));
       ghost?.remove();
       indicator?.remove();

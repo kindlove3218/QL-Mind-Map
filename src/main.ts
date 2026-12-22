@@ -7,7 +7,7 @@ import { separateOverlaps, previewAvoidance, settleAroundBranch } from './collis
 import { palettes, readableColor } from './palettes';
 import { edgePan, contentBounds } from './viewport';
 import { taskProgress, TaskProgress, applyTaskAction, TaskAction } from './tasks';
-import { App, Component, FileView, FuzzySuggestModal, MarkdownRenderer, Menu, Modal, Notice, Plugin, PluginSettingTab, Scope, Setting, TFile, TFolder, WorkspaceLeaf, normalizePath } from 'obsidian';
+import { App, Component, FileView, FuzzySuggestModal, MarkdownRenderer, Menu, Modal, type Modifier, Notice, Plugin, PluginSettingTab, Scope, Setting, TFile, TFolder, WorkspaceLeaf, normalizePath, requireApiVersion } from 'obsidian';
 import { MapDocument, MapNode, Relation, uid, allNodes, duplicateNode, importMarkdown, isOwnMap, locate, moveNode, node, parse, pathTo, serialize, template } from './model';
 import { deleteSelection, intersects } from './selection';
 import { lineColor, edgePath, rgb, contrast } from './lines';
@@ -26,6 +26,10 @@ function button(parent: HTMLElement, label: string, action: () => unknown, title
   return el;
 }
 function reportError(error: unknown) { console.error('[QL Mind Map]', error); new Notice('QL Mind Map：' + (error instanceof Error ? error.message : String(error)), 8000); }
+
+function setPosition(el: HTMLElement, x: number, y: number) {
+  el.setCssStyles({ left: x + 'px', top: y + 'px' });
+}
 
 class EditModal extends Modal {
   constructor(app: App, private heading: string, private value: string, private multiline: boolean, private done: (value: string) => unknown) { super(app); }
@@ -57,14 +61,31 @@ class ImagePreview extends Modal {
 }
 function appearance(el: HTMLElement, plugin: MindMapPlugin) {
   el.addClass('qlm-appearance');
-  el.createEl('h3', { text: '画布与节点' });
-  const update = async () => { await plugin.persist(); plugin.app.workspace.getLeavesOfType(VIEW).forEach(l => (l.view as MindMapView).render()); };
+  new Setting(el).setName('画布与节点').setHeading();
+  const update = async () => {
+    await plugin.persist();
+    for (const leaf of plugin.app.workspace.getLeavesOfType(VIEW)) {
+      if (leaf.view instanceof MindMapView) leaf.view.render();
+    }
+  };
+  const addSlider = (setting: Setting, key: 'fontSize' | 'lineWidth', min: number, max: number, step: number, fallback: number) => {
+    setting.addSlider(slider => {
+      slider.setLimits(min, max, step).setValue(plugin.prefs[key] || fallback);
+      // Obsidian 1.13 displays slider values inline. Older versions need a readout.
+      if (!requireApiVersion('1.13.0')) {
+        const input = slider.sliderEl;
+        const value = setting.controlEl.createEl('output', { text: input.value });
+        input.addEventListener('input', () => { value.value = input.value; });
+      }
+      slider.onChange(async value => { plugin.prefs[key] = value; await update(); });
+    });
+  };
   const schemes = el.createDiv('qlm-palettes');
   for (const [id, scheme] of Object.entries(palettes)) {
     const card = schemes.createEl('button', { cls: 'qlm-palette-card', attr: { 'aria-pressed': String((plugin.prefs.palette || 'theme') === id) } });
     card.createSpan({ text: scheme.name });
     const dots = card.createSpan('qlm-palette-dots');
-    for (const color of scheme.colors) dots.createSpan({ attr: { style: `background:${color}` } });
+    for (const color of scheme.colors) dots.createSpan().setCssStyles({ backgroundColor: color });
     card.addEventListener('click', async () => { plugin.prefs.palette = id; await update(); el.empty(); appearance(el, plugin); });
   }
   el.createEl('p', { cls: 'setting-item-description', text: '配色按层级应用于所有导图：同层节点同色，不同层级依次区分。自定义节点颜色、节点背景及连线颜色设置优先。' });
@@ -75,11 +96,11 @@ function appearance(el: HTMLElement, plugin: MindMapPlugin) {
   new Setting(el).setName('松手后平滑整理').setDesc('拖动时其他节点保持原位，松手后自动整理重叠并舒展分支。此开关控制整理动画。').addToggle(t => t.setValue(plugin.prefs.smoothMotion !== false).onChange(async value => { plugin.prefs.smoothMotion = value; await update(); }));
   new Setting(el).setName('节点快捷工具条').setDesc('在选中节点旁显示子节点、待办、备注、关系线和样式；编辑和拖动时隐藏。').addDropdown(d=>d.addOptions({select:'选中时显示',repeat:'再次点击节点时显示',off:'关闭'}).setValue(plugin.prefs.nodeTools || 'select').onChange(async value=>{plugin.prefs.nodeTools=value;await update();}));
   new Setting(el).setName('待办进度条').setDesc('显示母节点的汇总进度条；关闭后仍显示完成数量。').addToggle(t => t.setValue(plugin.prefs.taskProgressBar !== false).onChange(async value => { plugin.prefs.taskProgressBar=value; await update(); }));
-  new Setting(el).setName('节点字号').addSlider(v => v.setLimits(11, 24, 1).setValue(plugin.prefs.fontSize || 13).setDynamicTooltip().onChange(async n => { plugin.prefs.fontSize = n; await update(); }));
-  el.createEl('h3', { text: '连接线' });
+  addSlider(new Setting(el).setName('节点字号'), 'fontSize', 11, 24, 1, 13);
+  new Setting(el).setName('连接线').setHeading();
   new Setting(el).setName('连线颜色模式').setDesc('自动反差会随实际画布背景更新；反色在灰色背景上会自动增强对比。').addDropdown(d => d.addOptions({ auto: '自动反差（推荐）', inverse: '背景反色', custom: '自定义颜色' }).setValue(plugin.prefs.lineMode || 'auto').onChange(async value => { plugin.prefs.lineMode = value; await update(); }));
   new Setting(el).setName('自定义连线颜色').setDesc('选择颜色后切换为自定义模式。').addColorPicker(c => c.setValue(plugin.prefs.lineColor || '#9aa8bd').onChange(async value => { plugin.prefs.lineColor = value; plugin.prefs.lineMode = 'custom'; await update(); }));
-  new Setting(el).setName('连线粗细').setDesc('缩放画布时保持屏幕上的线条粗细。').addSlider(c => c.setLimits(1, 5, .5).setValue(plugin.prefs.lineWidth || 2).setDynamicTooltip().onChange(async value => { plugin.prefs.lineWidth = value; await update(); }));
+  addSlider(new Setting(el).setName('连线粗细').setDesc('缩放画布时保持屏幕上的线条粗细。'), 'lineWidth', 1, 5, .5, 2);
   new Setting(el).setName('连线形状').addDropdown(d => d.addOptions({ curve: '平滑曲线', straight: '直线', elbow: '折线' }).setValue(plugin.prefs.lineShape || 'curve').onChange(async value => { plugin.prefs.lineShape = value; await update(); }));
   new Setting(el).setName('线型').addDropdown(d => d.addOptions({ solid: '实线', dash: '虚线', dot: '点线' }).setValue(plugin.prefs.linePattern || 'solid').onChange(async value => { plugin.prefs.linePattern = value; await update(); }));
   new Setting(el).setName('重置样式').addButton(b => b.setButtonText('全部跟随主题').onClick(async () => { plugin.prefs.theme = 'auto'; delete plugin.prefs.palette; delete plugin.prefs.background; delete plugin.prefs.surface; delete plugin.prefs.ink; delete plugin.prefs.fontSize; delete plugin.prefs.lineMode; delete plugin.prefs.lineColor; delete plugin.prefs.lineWidth; delete plugin.prefs.lineShape; delete plugin.prefs.linePattern; await update(); el.empty(); appearance(el, plugin); }));
@@ -114,7 +135,7 @@ export default class MindMapPlugin extends Plugin {
     this.enterImmersive(leaf);
   }
   enterImmersive(leaf: WorkspaceLeaf) {
-    if (this.isImmersive(leaf) || this.app.workspace.activeLeaf !== leaf || leaf.view.getViewType() !== VIEW) return;
+    if (this.isImmersive(leaf) || this.app.workspace.getActiveViewOfType(MindMapView)?.leaf !== leaf) return;
     this.exitImmersive();
     const { leftSplit, rightSplit } = this.app.workspace;
     this.immersive = { owner: leaf, leftCollapsed: leftSplit.collapsed, rightCollapsed: rightSplit.collapsed };
@@ -131,7 +152,8 @@ export default class MindMapPlugin extends Plugin {
   }
   private refreshImmersiveButtons() {
     this.app.workspace.getLeavesOfType(VIEW).forEach(leaf => {
-      const el = (leaf.view as MindMapView).contentEl.querySelector<HTMLElement>('.qlm-immersive-toggle');
+      if (!(leaf.view instanceof MindMapView)) return;
+      const el = leaf.view.contentEl.querySelector<HTMLElement>('.qlm-immersive-toggle');
       const active = this.isImmersive(leaf);
       if (el) { el.setText(active ? '退出全屏' : '全屏'); el.toggleClass('is-active', active); el.setAttr('aria-pressed', String(active)); el.setAttr('aria-label', active ? '退出沉浸模式，恢复边栏' : '沉浸模式，隐藏左右边栏'); }
     });
@@ -166,7 +188,7 @@ export default class MindMapPlugin extends Plugin {
       menu.addItem(i => i.setTitle('QL Mind Map：导入副本').setIcon('git-branch').onClick(() => this.importFile(file).catch(reportError)));
     }));
     this.registerEvent(this.app.workspace.on('file-open', () => this.autoOpenMaps()));
-    let lastActive = this.app.workspace.activeLeaf;
+    let lastActive = this.app.workspace.getActiveViewOfType(MindMapView)?.leaf ?? null;
     this.registerEvent(this.app.workspace.on('active-leaf-change', leaf => {
       if (this.immersive && leaf !== this.immersive.owner) this.exitImmersive();
       if (leaf && leaf !== lastActive) {
@@ -176,7 +198,11 @@ export default class MindMapPlugin extends Plugin {
       }
       lastActive = leaf; this.autoOpenMaps();
     }));
-    this.app.workspace.onLayoutReady(() => { this.autoOpenMaps(); const leaf = this.app.workspace.activeLeaf; if (leaf?.view.getViewType() === VIEW) this.enterImmersive(leaf); });
+    this.app.workspace.onLayoutReady(() => {
+      this.autoOpenMaps();
+      const view = this.app.workspace.getActiveViewOfType(MindMapView);
+      if (view) this.enterImmersive(view.leaf);
+    });
     this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
       if (this.prefs.files[oldPath]) { this.prefs.files[file.path] = this.prefs.files[oldPath]; delete this.prefs.files[oldPath]; }
       if (this.prefs.history[oldPath]) { this.prefs.history[file.path] = this.prefs.history[oldPath]; delete this.prefs.history[oldPath]; }
@@ -238,10 +264,16 @@ export default class MindMapPlugin extends Plugin {
     const target = leaf || this.app.workspace.getLeaf(false);
     this.sourceLeaves.delete(target);
     await target.setViewState({ type: VIEW, state: { file: file.path }, active: true });
-    await this.app.workspace.revealLeaf(target);
+    // Deferred views and the asynchronous revealLeaf signature arrived in 1.7.2.
+    if (requireApiVersion('1.7.2')) {
+      await this.app.workspace.revealLeaf(target);
+    } else {
+      this.app.workspace.setActiveLeaf(target, { focus: true });
+    }
+    if (!(target.view instanceof MindMapView)) throw new Error('导图视图未能加载。');
     this.enterImmersive(target);
-    (target.view as MindMapView).contentEl.focus({ preventScroll: true });
-    return target.view as MindMapView;
+    target.view.contentEl.focus({ preventScroll: true });
+    return target.view;
   }
   async snapshot(path: string, text: string, label: string) {
     const list = this.prefs.history[path] ||= [];
@@ -256,11 +288,11 @@ class MindMapSettings extends PluginSettingTab {
   constructor(app: App, private plugin: MindMapPlugin) { super(app, plugin); }
   display() {
     const { containerEl: el } = this; el.empty();
-    el.createEl('h2', { text: 'QL Mind Map' });
     el.createEl('p', { text: '用思维导图整理想法、规划项目与安排生活。支持自由拖动、待办进度、跨分支关系线，以及备注、图片和笔记双链；提供专注视图与多种配色。内容保存在本地 Markdown 文件中，随时可以回到笔记继续编辑。' });
+    new Setting(el).setName('文件与打开方式').setHeading();
     new Setting(el).setName('默认保存文件夹').setDesc('新建脑图保存在此文件夹。可选择已有文件夹，或输入新路径；留空保存到仓库根目录。').addText(t => t.setPlaceholder('例如：笔记/思维导图').setValue(this.plugin.prefs.folder).onChange(async value => { this.plugin.prefs.folder = value.trim().replace(/^\/+|\/+$/g, ''); await this.plugin.persist(); })).addButton(b => b.setButtonText('选择文件夹').onClick(() => new FolderPicker(this.app, async path => { this.plugin.prefs.folder = path; await this.plugin.persist(); this.display(); }).open()));
     new Setting(el).setName('自动打开 QL 导图').setDesc('只识别 ql-mindmap: true 的笔记。').addToggle(t => t.setValue(this.plugin.prefs.autoOpen).onChange(async value => { this.plugin.prefs.autoOpen = value; await this.plugin.persist(); }));
-    appearance(el, this.plugin);
+    appearance(el.createDiv(), this.plugin);
     el.createEl('p', { cls: 'setting-item-description', text: '第一次使用？打开导图右上角“⋯ → 操作说明”，可按功能查看和搜索。当前版本：' + this.plugin.manifest.version });
   }
 }
@@ -312,7 +344,13 @@ class MindMapView extends FileView {
     this.scope = new Scope(this.app.scope);
     this.scope.register(['Ctrl', 'Shift'], 'Enter', event => { if (this.parentKey(event)) return false; });
     this.scope.register(['Shift'], 'Enter', event => { if (this.parentKey(event)) return false; });
-    this.scope.register(null, null, event => { this.keydown(event); if (event.defaultPrevented) return false; });
+    // The 1.5.7 types allow a wildcard key but require an explicit modifier list.
+    const combinations: Modifier[][] = [[]];
+    for (const modifier of ['Ctrl', 'Meta', 'Alt', 'Shift'] as const) {
+      combinations.push(...combinations.map(keys => [...keys, modifier]));
+    }
+    const handleKey = (event: KeyboardEvent) => { this.keydown(event); if (event.defaultPrevented) return false; };
+    for (const keys of combinations) this.scope.register(keys, null, handleKey);
   }
   getViewType() { return VIEW; }
   getDisplayText() { return this.file?.basename || 'QL Mind Map'; }
@@ -526,8 +564,9 @@ class MindMapView extends FileView {
     svg.createSvg('path',{attr:{d:`M ${sx} ${sy} C ${sx+dir*bend} ${sy}, ${tx-dir*bend} ${ty}, ${tx} ${ty}`}});
     svg.createSvg('path',{attr:{d:`M ${tx-dir*9} ${ty-5} L ${tx} ${ty} L ${tx-dir*9} ${ty+5}`}});
     const hint=this.canvas.createDiv({cls:'qlm-relation-preview-hint',text:target?'点击连接到「'+(target.getAttribute('aria-label')||'节点')+'」':'选择目标节点 · Esc 取消'});
-    hint.style.left=Math.max(8,Math.min(this.canvas.clientWidth-hint.offsetWidth-8,point.x-bounds.left+14))+'px';
-    hint.style.top=Math.max(8,Math.min(this.canvas.clientHeight-hint.offsetHeight-8,point.y-bounds.top+18))+'px';
+    setPosition(hint,
+      Math.max(8, Math.min(this.canvas.clientWidth - hint.offsetWidth - 8, point.x - bounds.left + 14)),
+      Math.max(8, Math.min(this.canvas.clientHeight - hint.offsetHeight - 8, point.y - bounds.top + 18)));
   }
 
   private newRelation(from: string, to: string) {
@@ -631,16 +670,23 @@ class MindMapView extends FileView {
       path.addEventListener('contextmenu',e=>{e.preventDefault();e.stopPropagation();const menu=new Menu();menu.addItem(item=>item.setTitle(r.label?'编辑标签':'添加标签').onClick(()=>this.editRelation(r)));menu.showAtMouseEvent(e);});
       path.createSvg('title').textContent = r.label || '点击添加标签';
       const handle=button(this.relationLabels!,'',()=>this.selectRelation(r.id),'点击选中，Delete 删除关系线；拖动调整；双击恢复默认','qlm-relation-handle');
-      handle.style.left=mx+'px';handle.style.top=my+'px';handle.dataset.relationId=r.id;
+      setPosition(handle, mx, my);
+      handle.dataset.relationId=r.id;
       handle.addEventListener('pointerdown',e=>this.dragRelation(r,e));
       handle.addEventListener('dblclick',e=>{e.preventDefault();e.stopPropagation();this.change(()=>{delete r.offset;});});
       if (r.label) {
       const label=button(this.relationLabels!,r.label+(hidden?' · 展开':''),()=>hidden?this.revealRelation(r):this.editRelation(r),'关系：'+r.label,'qlm-relation-label');
-      label.style.left=mx+'px';label.style.top=my-22+'px';label.addEventListener('pointerdown',e=>e.stopPropagation());
+      setPosition(label, mx, my - 22);
+      label.addEventListener('pointerdown',e=>e.stopPropagation());
       }
     }
     this.paintRelationSelection();
-    for(const [id,items] of badges){const b=box(id);const badge=button(this.relationLabels!,`↗ ${items.length}`,()=>this.revealRelation(items[0]),'展开隐藏节点的关系','qlm-relation-badge');badge.style.left=b.x+b.w+'px';badge.style.top=b.y-18+'px';badge.addEventListener('pointerdown',e=>e.stopPropagation());}
+    for (const [id, items] of badges) {
+      const b = box(id);
+      const badge = button(this.relationLabels!, `↗ ${items.length}`, () => this.revealRelation(items[0]), '展开隐藏节点的关系', 'qlm-relation-badge');
+      setPosition(badge, b.x + b.w, b.y - 18);
+      badge.addEventListener('pointerdown', e => e.stopPropagation());
+    }
   }
 
   private storeView() {
@@ -686,8 +732,14 @@ class MindMapView extends FileView {
     if (!this.selection.has(this.selected)) this.selection.clear();
     this.selection = new Set([...this.selection].filter(id => locate(this.doc, id)));
     this.contentEl.dataset.theme = this.plugin.prefs.theme;
-    for (const [key, css] of [['background', '--ql-bg'], ['surface', '--ql-surface'], ['ink', '--ql-ink']] as const) { const value = this.plugin.prefs[key]; if (value && /^#[0-9a-f]{6}$/i.test(value)) this.contentEl.style.setProperty(css, value); else this.contentEl.style.removeProperty(css); }
-    this.contentEl.style.setProperty('--ql-font-size', (this.plugin.prefs.fontSize || 13) + 'px');
+    const prefs = this.plugin.prefs;
+    const customColor = (value?: string) => value && /^#[0-9a-f]{6}$/i.test(value) ? value : '';
+    this.contentEl.setCssProps({
+      '--ql-bg': customColor(prefs.background),
+      '--ql-surface': customColor(prefs.surface),
+      '--ql-ink': customColor(prefs.ink),
+      '--ql-font-size': (prefs.fontSize || 13) + 'px',
+    });
     this.applyLineStyle();
     this.renderToolbar(); this.renderBreadcrumb(); this.renderMap();
     if (!this.pending && !this.conflict) this.setStatus(`${allNodes(this.doc).length} 个节点 · Tab 子节点 · Enter 同级 · 双击编辑 · ⌘ 滚轮缩放`);
@@ -696,13 +748,15 @@ class MindMapView extends FileView {
     if (!this.contentEl.isConnected) return;
     const p = this.plugin.prefs;
     const bg = this.contentEl.win.getComputedStyle(this.contentEl).backgroundColor;
-    this.contentEl.style.setProperty('--ql-edge', lineColor(bg, p.lineMode, p.lineColor));
-    this.contentEl.style.setProperty('--ql-fold-border', lineColor(bg));
-    this.contentEl.style.setProperty('--ql-fold-ink', contrast(rgb(bg), [255, 255, 255]) > contrast(rgb(bg), [0, 0, 0]) ? '#ffffff' : '#202124');
-    this.applyPalette();
     const width = Math.max(1, Math.min(5, p.lineWidth || 2));
-    this.contentEl.style.setProperty('--ql-edge-width', String(width));
-    this.contentEl.style.setProperty('--ql-edge-dash', p.linePattern === 'dash' ? `${width * 4} ${width * 3}` : p.linePattern === 'dot' ? `0 ${width * 3}` : 'none');
+    this.contentEl.setCssProps({
+      '--ql-edge': lineColor(bg, p.lineMode, p.lineColor),
+      '--ql-fold-border': lineColor(bg),
+      '--ql-fold-ink': contrast(rgb(bg), [255, 255, 255]) > contrast(rgb(bg), [0, 0, 0]) ? '#ffffff' : '#202124',
+      '--ql-edge-width': String(width),
+      '--ql-edge-dash': p.linePattern === 'dash' ? `${width * 4} ${width * 3}` : p.linePattern === 'dot' ? `0 ${width * 3}` : 'none',
+    });
+    this.applyPalette();
   }
   private applyPalette() {
     if (!this.world || !this.doc) return;
@@ -718,15 +772,14 @@ class MindMapView extends FileView {
     if (colors.length) this.doc.roots.forEach(root => fill(root, 0));
     this.world.querySelectorAll<HTMLElement>('.qlm-node').forEach(el => {
       const color = byId.get(el.dataset.nodeId!); const n = nodesById.get(el.dataset.nodeId!);
-      el.style.removeProperty('--ql-branch');
-      if (color) el.style.setProperty('--ql-branch', color);
+      el.setCssProps({ '--ql-branch': color || '' });
       el.toggleClass('has-palette', !!color && !n?.color);
       el.toggleClass('has-palette-fill', !!color && !this.plugin.prefs.surface);
     });
+    const auto = !this.plugin.prefs.lineMode || this.plugin.prefs.lineMode === 'auto';
     this.world.querySelectorAll<SVGPathElement>('.qlm-edges path').forEach(el => {
       const color = byId.get(el.dataset.color || el.dataset.to!);
-      if (color && (!this.plugin.prefs.lineMode || this.plugin.prefs.lineMode === 'auto')) el.style.stroke = color;
-      else el.style.removeProperty('stroke');
+      el.setCssStyles({ stroke: auto && color ? color : '' });
     });
   }
   private renderToolbar() {
@@ -801,9 +854,15 @@ class MindMapView extends FileView {
     if (this.outline) {
       const list = this.world.createDiv('qlm-outline');
       const draw = (items: typeof tree, parent: HTMLElement, depth: number) => {
-        for (const item of items) { const row = parent.createDiv('qlm-outline-row'); row.style.paddingLeft = (depth * 28) + 'px'; this.makeNode(item.n, row); draw(item.children, parent, depth + 1); }
+        for (const item of items) {
+          const row = parent.createDiv('qlm-outline-row');
+          row.setCssStyles({ paddingLeft: depth * 28 + 'px' });
+          this.makeNode(item.n, row);
+          draw(item.children, parent, depth + 1);
+        }
       };
-      draw(tree, list, 0); this.world.style.transform = ''; this.size = { w: 800, h: list.offsetHeight }; this.animateDrop(); this.applyPalette(); this.paintSpotlight(); return;
+      draw(tree, list, 0);
+      this.size = { w: 800, h: list.offsetHeight }; this.animateDrop(); this.applyPalette(); this.paintSpotlight(); return;
     }
     const svg = this.world.createSvg('svg', { cls: 'qlm-edges', attr: { 'aria-hidden': 'true' } });
     this.world.prepend(svg);
@@ -838,13 +897,13 @@ class MindMapView extends FileView {
     }
     const layout=layoutTree(roots,sizes,this.freeLayout?this.positions:{},this.foldOffsets);
     multiline.forEach(({title,value})=>title.toggleClass('is-multiline',value));
-    for(const n of layout.nodes){const el=elements.get(n.id)!;el.style.left=n.x+'px';el.style.top=n.y+'px';}
+    for (const n of layout.nodes) setPosition(elements.get(n.id)!, n.x, n.y);
     for(const edge of layout.edges){const [a,b,c,d]=edge.points;
       svg.createSvg('path',{attr:{class:edge.stem?'qlm-edge-stem'+(edge.color?' qlm-edge-outgoing':''):'',d:edgePath(a,b,c,d,edge.stem?'straight':this.plugin.prefs.lineShape),'data-from':edge.from,'data-to':edge.to,...(edge.color?{'data-color':edge.color}:{}),'data-points':edge.points.join(',')}});
     }
     this.size=layout.size;
     svg.setAttribute('width', String(this.size.w)); svg.setAttribute('height', String(this.size.h));
-    this.world.style.width = this.size.w + 'px'; this.world.style.height = this.size.h + 'px';
+    this.world.setCssStyles({ width: this.size.w + 'px', height: this.size.h + 'px' });
     this.canvas.querySelector('.qlm-zoom-controls')?.remove();
     const controls = this.canvas.createDiv('qlm-zoom-controls');
     button(controls, '−', () => this.zoomAt(this.zoom / 1.2), '缩小');
@@ -871,14 +930,17 @@ class MindMapView extends FileView {
     let active = true, frame = 0;
     this.finishLayoutAnimation = () => {
       active = false; win.cancelAnimationFrame(frame);
-      nodes.forEach(el => { el.style.transform = ''; });
+      nodes.forEach(el => el.setCssStyles({ transform: '' }));
       paths.forEach(({path,points:[a,b,c,d]}) => path.setAttribute('d', edgePath(a,b,c,d,path.classList.contains('qlm-edge-stem')?'straight':this.plugin.prefs.lineShape)));
       this.finishLayoutAnimation = undefined; this.renderRelations();
     };
     const paint = (now: number) => {
       if (!active || this.world !== world) return;
       const remaining = Math.pow(1 - Math.min(1, (now - start) / 260), 3);
-      nodes.forEach(el => { const offset = offsets.get(el.dataset.nodeId!); if (offset) el.style.transform = remaining ? `translate(${offset.x * remaining}px, ${offset.y * remaining}px)` : ''; });
+      nodes.forEach(el => {
+        const offset = offsets.get(el.dataset.nodeId!);
+        if (offset) el.setCssStyles({ transform: remaining ? `translate(${offset.x * remaining}px, ${offset.y * remaining}px)` : '' });
+      });
       for (const {path, points:[a,b,c,d]} of paths) {
         const from=offsets.get(path.dataset.from!), to=offsets.get(path.dataset.to!);
         path.setAttribute('d', edgePath(a+(from?.x || 0)*remaining,b+(from?.y || 0)*remaining,c+(to?.x || 0)*remaining,d+(to?.y || 0)*remaining,path.classList.contains('qlm-edge-stem')?'straight':this.plugin.prefs.lineShape));
@@ -892,14 +954,21 @@ class MindMapView extends FileView {
 
   private makeNode(n: MapNode, parent: HTMLElement, measure = true) {
     const el = parent.createDiv({ cls: 'qlm-node', attr: { 'data-node-id': n.id, role: 'treeitem', 'aria-label': n.text || '空节点', 'aria-selected': String(this.isSelected(n.id)), tabindex: '-1' } });
-    if (this.widths[n.id]) { el.style.width = Math.max(64, Math.min(600, this.widths[n.id])) + 'px'; el.style.maxWidth = 'none'; }
+    if (this.widths[n.id]) {
+      el.addClass('has-custom-width');
+      el.setCssStyles({ width: Math.max(64, Math.min(600, this.widths[n.id])) + 'px' });
+    }
     el.toggleClass('is-root', this.doc.roots.some(root => root.id === n.id));
     el.toggleClass('is-selected', this.isSelected(n.id));
-    if (n.color && /^#[0-9a-f]{3,8}$|^(red|blue|green|yellow|purple|orange|pink|gray)$/i.test(n.color)) el.style.setProperty('--node-accent', n.color);
+    if (n.color && /^#[0-9a-f]{3,8}$|^(red|blue|green|yellow|purple|orange|pink|gray)$/i.test(n.color)) el.setCssProps({ '--node-accent': n.color });
     this.renderTask(n, el);
     const title = el.createDiv('qlm-node-title');
     const marker = nodeMarker(n);
-    if (marker) title.createSpan({ text: '●', cls: 'qlm-marker-dot', attr: { title: markers[marker].label + '标记', 'aria-label': markers[marker].label + '标记', style: '--ql-marker:' + markers[marker].color } });
+    if (marker) {
+      const label = markers[marker].label + '标记';
+      title.createSpan({ text: '●', cls: 'qlm-marker-dot', attr: { title: label, 'aria-label': label } })
+        .setCssProps({ '--ql-marker': markers[marker].color });
+    }
     this.renderInline(title, n.text || '空节点');
     const images = this.images(n);
     if (images.length) {
@@ -1021,10 +1090,10 @@ class MindMapView extends FileView {
     button(bar,'关系线',()=>this.beginRelation(n.id),'添加关系线');
     const style = button(bar,'样式',()=>{},'节点样式');
     style.addEventListener('click',e=>this.colorMenu(n,e));
-    bar.style.maxWidth=Math.max(0,c.width-16)+'px';
+    bar.setCssStyles({ maxWidth: Math.max(0, c.width - 16) + 'px' });
     const x=Math.max(8,Math.min(c.width-bar.offsetWidth-8,r.left-c.left+(r.width-bar.offsetWidth)/2));
     const above=r.top-c.top-bar.offsetHeight-10;
-    bar.style.left=x+'px';bar.style.top=Math.max(8,Math.min(c.height-bar.offsetHeight-8,above>=8?above:r.bottom-c.top+10))+'px';
+    setPosition(bar, x, Math.max(8, Math.min(c.height - bar.offsetHeight - 8, above >= 8 ? above : r.bottom - c.top + 10)));
   }
 
   private paintSelection() {
@@ -1053,7 +1122,7 @@ class MindMapView extends FileView {
       moved = true;
       const x = Math.max(bounds.left, Math.min(bounds.right,event.clientX)), y = Math.max(bounds.top,Math.min(bounds.bottom,event.clientY));
       const rect = { left: Math.min(start.x,x), right: Math.max(start.x,x), top: Math.min(start.y,y), bottom: Math.max(start.y,y) };
-      Object.assign(box.style,{ left: rect.left-bounds.left+'px', top: rect.top-bounds.top+'px', width: rect.right-rect.left+'px', height: rect.bottom-rect.top+'px' });
+      box.setCssStyles({ left: rect.left-bounds.left+'px', top: rect.top-bounds.top+'px', width: rect.right-rect.left+'px', height: rect.bottom-rect.top+'px' });
       this.selection = new Set(e.shiftKey ? previous : []);
       items.forEach(item=>{ if(intersects(rect,item.rect))this.selection.add(item.id); });
       this.selected = this.selection.values().next().value || ''; this.paintSelection(); this.setStatus(`已框选 ${this.selection.size} 个节点 · Delete 删除 · 点击颜色圆点批量标记`);
@@ -1074,8 +1143,8 @@ class MindMapView extends FileView {
     const originalMinWidth = edited.el.style.minWidth;
     const paths = Array.from(this.world.querySelectorAll<SVGPathElement>('.qlm-edges path')).map(path => ({ path, original: path.getAttribute('d')!, points: path.dataset.points!.split(',').map(Number) }));
     this.restoreEditLayout = () => {
-      edited.el.style.minWidth = originalMinWidth;
-      nodes.forEach(n => { n.el.style.left = n.x + 'px'; n.el.style.top = n.y + 'px'; });
+      edited.el.setCssStyles({ minWidth: originalMinWidth });
+      nodes.forEach(n => setPosition(n.el, n.x, n.y));
       paths.forEach(({ path, original, points }) => { path.setAttribute('d', original); path.dataset.points = points.join(','); }); this.renderRelations();
     };
     return () => {
@@ -1083,7 +1152,10 @@ class MindMapView extends FileView {
       const boxes = nodes.map(n => ({ ...n, x: n.x + (descendants.has(n.id) ? dw : 0), y: n.y + (descendants.has(n.id) ? dh / 2 : 0), w: (n.id === id ? edited.el.offsetWidth : n.w) + 36, h: n.id === id ? edited.el.offsetHeight : n.h }));
       const avoidance = previewAvoidance(boxes, new Set([id]), 0, 0);
       const shifts = new Map(nodes.map(n => [n.id, { x: (descendants.has(n.id) ? dw : 0) + (avoidance.get(n.id)?.x || 0), y: (descendants.has(n.id) ? dh / 2 : 0) + (avoidance.get(n.id)?.y || 0) }]));
-      nodes.forEach(n => { const shift = shifts.get(n.id)!; n.el.style.left = n.x + shift.x + 'px'; n.el.style.top = n.y + shift.y + 'px'; });
+      nodes.forEach(n => {
+        const shift = shifts.get(n.id)!;
+        setPosition(n.el, n.x + shift.x, n.y + shift.y);
+      });
       for (const {path, points:[a,b,c,d]} of paths) {
         const from = shifts.get(path.dataset.from!), to = shifts.get(path.dataset.to!);
         const stem = path.classList.contains('qlm-edge-stem');
@@ -1105,12 +1177,19 @@ class MindMapView extends FileView {
     this.selected = id;
     const input = el.createEl('textarea', { cls: 'qlm-inline-editor', attr: { 'aria-label': '编辑节点文字', rows: '1', spellcheck: 'false' } });
     input.value = initial ?? n.text;
-    input.style.width = Math.max(120, title.offsetWidth) + 'px';
+    const inputWidth = Math.max(120, title.offsetWidth);
+    input.setCssStyles({ width: inputWidth + 'px' });
     const style = this.contentEl.win.getComputedStyle(el);
-    if (!this.outline) el.style.minWidth = Math.max(el.offsetWidth, parseFloat(input.style.width) + parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) + 2) + 'px';
+    if (!this.outline) el.setCssStyles({ minWidth: Math.max(el.offsetWidth, inputWidth + parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) + 2) + 'px' });
     title.hidden = true; el.addClass('is-editing');
     this.inlineEditor = { id, input, title, node: el, original: n.text }; this.renderQuickTools();
-    const resize = () => { this.finishLayoutAnimation?.(); input.style.height = '0'; input.style.height = Math.max(22, input.scrollHeight) + 'px'; updateLayout(); };
+    const resize = () => {
+      this.finishLayoutAnimation?.();
+      // Clear the previous height so deleting lines can shrink the editor.
+      input.setCssStyles({ height: '' });
+      input.setCssStyles({ height: Math.max(22, input.scrollHeight) + 'px' });
+      updateLayout();
+    };
     input.addEventListener('input', resize);
     input.addEventListener('pointerdown', e => e.stopPropagation());
     input.addEventListener('click', e => e.stopPropagation());
@@ -1210,7 +1289,7 @@ class MindMapView extends FileView {
     for (const [kind, m] of Object.entries(markers)) {
       const active = nodes.length > 0 && nodes.every(n => nodeMarker(n) === kind);
       const control = button(group, '●', () => this.mark(kind as Marker), m.label + '标记（再次点击取消）', 'qlm-marker-button' + (active ? ' is-active' : ''));
-      control.style.setProperty('--ql-marker', m.color); control.setAttr('aria-label', m.label + '标记'); control.setAttr('aria-pressed', String(active)); control.disabled = !nodes.length;
+      control.setCssProps({ '--ql-marker': m.color }); control.setAttr('aria-label', m.label + '标记'); control.setAttr('aria-pressed', String(active)); control.disabled = !nodes.length;
     }
   }
   private mark(kind: Marker, id = this.selected) {
@@ -1293,7 +1372,7 @@ class MindMapView extends FileView {
   private transform() {
     if (!this.world || this.outline) return;
     this.scheduleViewSave();
-    this.world.style.transform = `translate(${this.pan.x}px, ${this.pan.y}px) scale(${this.zoom})`;
+    this.world.setCssStyles({ transform: `translate(${this.pan.x}px, ${this.pan.y}px) scale(${this.zoom})` });
     const label = this.canvas.querySelector('.qlm-zoom-label'); if (label) label.textContent = Math.round(this.zoom * 100) + '%';
     this.renderQuickTools(); this.paintRelationPreview();
   }
@@ -1337,10 +1416,10 @@ class MindMapView extends FileView {
     const sourceRect = nodeEl?.getBoundingClientRect();
     const zoom = this.outline ? 1 : this.zoom;
     const movingEdges = Array.from(this.world.querySelectorAll<SVGPathElement>('.qlm-edges path')).filter(path => source && (this.freeLayout || excluded.has(path.dataset.from!) || excluded.has(path.dataset.to!))).map(path => ({ path, original: path.getAttribute('d')!, points: path.dataset.points!.split(',').map(Number) }));
-    const movingChildren = Array.from(this.world.querySelectorAll<HTMLElement>('.qlm-node')).filter(el => el.dataset.nodeId !== source && excluded.has(el.dataset.nodeId!)).map(el => ({ el, transform: el.style.transform }));
     const parentIds=new Map<string,string|null>();
     const indexParents=(nodes:MapNode[],parent:string|null)=>{for(const n of nodes){parentIds.set(n.id,parent);indexParents(n.children,n.id);}};indexParents(this.doc.roots,null);
     const previewNodes = Array.from(this.world.querySelectorAll<HTMLElement>('.qlm-node')).map(el => ({ el, transform: el.style.transform, id: el.dataset.nodeId!, parent: parentIds.get(el.dataset.nodeId!) || null, x: parseFloat(el.style.left), y: parseFloat(el.style.top), w: el.offsetWidth + 36, h: el.offsetHeight }));
+    const movingChildren = previewNodes.filter(({ id }) => id !== source && excluded.has(id));
     const boxes = (): DropBox[] => Array.from(this.world.querySelectorAll<HTMLElement>('.qlm-node')).map(el => {
       const r = el.getBoundingClientRect(); const id = el.dataset.nodeId!;
       return { id, parent: parentIds.get(id) || null, left: r.left, top: r.top, width: r.width, height: r.height };
@@ -1351,13 +1430,16 @@ class MindMapView extends FileView {
       const bounds = this.canvas.getBoundingClientRect();
       const drift = this.outline ? { x: 0, y: 0 } : edgePan(pointer.x - bounds.left, pointer.y - bounds.top, bounds.width, bounds.height);
       if (drift.x || drift.y) { this.pan.x += drift.x; this.pan.y += drift.y; this.transform(); frame = win.requestAnimationFrame(paint); }
-      ghost.style.transform = `translate(${pointer.x - bounds.left - (start.x - sourceRect.left)}px, ${pointer.y - bounds.top - (start.y - sourceRect.top)}px) scale(${zoom})`;
+      ghost.setCssStyles({ transform: `translate(${pointer.x - bounds.left - (start.x - sourceRect.left)}px, ${pointer.y - bounds.top - (start.y - sourceRect.top)}px) scale(${zoom})` });
       const dx = (pointer.x - start.x - (this.pan.x - pan.x)) / zoom, dy = (pointer.y - start.y - (this.pan.y - pan.y)) / zoom;
       const stableBoxes = previewNodes.map(n=>({id:n.id,parent:n.parent,left:bounds.left+this.pan.x+n.x*zoom,top:bounds.top+this.pan.y+n.y*zoom,width:(n.w-36)*zoom,height:n.h*zoom}));
       const freeDrop = this.freeLayout && !this.outline && !pointer.alt ? resolveFreeDrop(pointer.x,pointer.y,stableBoxes,excluded,12,intent?.id) : null;
       // Only the dragged branch follows the pointer. Resolve collisions after release.
       const shifts = new Map([...excluded].map(id => [id, { x: dx, y: dy }]));
-      previewNodes.forEach(({ el, id, transform }) => { const shift = shifts.get(id); if (id !== source) el.style.transform = shift ? `translate(${shift.x}px, ${shift.y}px)` : transform; });
+      previewNodes.forEach(({ el, id, transform }) => {
+        const shift = shifts.get(id);
+        if (id !== source) el.setCssStyles({ transform: shift ? `translate(${shift.x}px, ${shift.y}px)` : transform });
+      });
       for (const { path, points: [a, b, c, d] } of movingEdges) {
         const from = shifts.get(path.dataset.from!), to = shifts.get(path.dataset.to!);
         path.setAttribute('d', edgePath(a + (from?.x || 0), b + (from?.y || 0), c + (to?.x || 0), d + (to?.y || 0), path.classList.contains('qlm-edge-stem') ? 'straight' : this.plugin.prefs.lineShape));
@@ -1374,15 +1456,18 @@ class MindMapView extends FileView {
         const r = target.getBoundingClientRect();
         if (intent.position === 'child') target.addClass('is-drop-target');
         else {
-          indicator!.style.left = (r.left - bounds.left - 5) + 'px';
-          indicator!.style.top = ((intent.position === 'before' ? r.top - 8 : r.bottom + 8) - bounds.top) + 'px';
-          indicator!.style.width = (r.width + 10) + 'px';
+          indicator!.setCssStyles({
+            left: (r.left - bounds.left - 5) + 'px',
+            top: ((intent.position === 'before' ? r.top - 8 : r.bottom + 8) - bounds.top) + 'px',
+            width: (r.width + 10) + 'px',
+          });
         }
         const title = locate(this.doc, intent.id)?.node.text || '空节点';
         hint!.textContent = intent.position === 'child' ? `移入「${title}」` : `插到「${title}」${intent.position === 'before' ? '前面' : '后面'}`;
       } else hint!.textContent = this.freeLayout ? '拖到目标节点上移入 · Option 仅移动 · Esc 取消' : '移到同级空隙排序 · 移到节点右侧可移入 · Esc 取消';
-      hint!.style.left = Math.max(8, Math.min(bounds.width - hint!.offsetWidth - 8, pointer.x - bounds.left + 16)) + 'px';
-      hint!.style.top = Math.max(8, Math.min(bounds.height - 36, pointer.y - bounds.top + 24)) + 'px';
+      setPosition(hint!,
+        Math.max(8, Math.min(bounds.width - hint!.offsetWidth - 8, pointer.x - bounds.left + 16)),
+        Math.max(8, Math.min(bounds.height - 36, pointer.y - bounds.top + 24)));
     };
     const begin = () => {
       dragging = true; this.canvas.addClass('is-drag-active'); this.renderQuickTools();
@@ -1391,7 +1476,9 @@ class MindMapView extends FileView {
       ghost = nodeEl.cloneNode(true) as HTMLElement;
       ghost.classList.remove('is-selected', 'is-dragging'); ghost.classList.add('qlm-drag-ghost'); ghost.removeAttribute('data-node-id'); ghost.removeAttribute('role'); ghost.setAttribute('aria-hidden', 'true');
       ghost.querySelectorAll('button').forEach(el => el.remove());
-      ghost.style.left = '0'; ghost.style.top = '0'; ghost.style.width = nodeEl.offsetWidth + 'px'; ghost.style.minWidth = nodeEl.offsetWidth + 'px'; ghost.style.maxWidth = 'none';
+      // Drop the cloned node's layout coordinates before positioning the preview.
+      const width = nodeEl.offsetWidth + 'px';
+      ghost.setCssStyles({ left: '', top: '', width, minWidth: width });
       this.canvas.appendChild(ghost);
       movingChildren.forEach(({ el }) => el.addClass('is-branch-moving'));
       indicator = this.canvas.createDiv({ cls: 'qlm-drop-line', attr: { 'aria-hidden': 'true' } });
@@ -1433,8 +1520,8 @@ class MindMapView extends FileView {
       dragging = false;
       if (frame) win.cancelAnimationFrame(frame); frame = 0;
       document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', up); document.removeEventListener('pointercancel', cancel); document.removeEventListener('keydown', escape, true); win.removeEventListener('blur', cancel);
-      movingChildren.forEach(({ el, transform }) => { el.style.transform = transform; el.removeClass('is-branch-moving'); });
-      previewNodes.forEach(({ el, transform }) => { el.style.transform = transform; });
+      movingChildren.forEach(({ el }) => el.removeClass('is-branch-moving'));
+      previewNodes.forEach(({ el, transform }) => el.setCssStyles({ transform }));
       movingEdges.forEach(({ path, original }) => path.setAttribute('d', original));
       ghost?.remove(); indicator?.remove(); hint?.remove(); this.canvas.removeClass('is-drag-active');
       this.world.querySelectorAll('.is-dragging,.is-drop-target').forEach(el => el.removeClass('is-dragging', 'is-drop-target'));
