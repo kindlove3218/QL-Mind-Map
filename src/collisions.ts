@@ -1,20 +1,51 @@
 export type LayoutBox = { id: string; parent: string | null; x: number; y: number; w: number; h: number };
 // Parent-before-child input: only move the current subtree, never a previously placed node.
 export function separateOverlaps(input: LayoutBox[], gap = 18): Map<string, number> {
- const boxes=input.map(b=>({...b})), byId=new Map(boxes.map(b=>[b.id,b])), offsets=new Map<string,number>();
- const below=(node:LayoutBox,ancestor:string)=>{let p:LayoutBox|undefined=node;while(p){if(p.id===ancestor)return true;p=p.parent?byId.get(p.parent):undefined;}return false;};
- for(let i=0;i<boxes.length;i++){
-  const box=boxes[i];let delta=0;
-  for(let pass=0;pass<=i;pass++){
-   let target=box.y;
-   for(let j=0;j<i;j++){const other=boxes[j];if(box.x<other.x+other.w+gap&&box.x+box.w+gap>other.x&&box.y<other.y+other.h+gap&&box.y+box.h+gap>other.y)target=Math.max(target,other.y+other.h+gap);}
-   if(target===box.y)break;
-   const shift=target-box.y;delta+=shift;
-   for(let j=i;j<boxes.length;j++)if(below(boxes[j],box.id))boxes[j].y+=shift;
+  const offsets = new Map<string, number>();
+  const inherited = new Map<string, number>();
+  // A box only needs previously placed boxes in its vertical neighborhood.
+  // Keep very tall groups out of the buckets to bound memory.
+  const band = 128;
+  const bins = new Map<number, LayoutBox[]>(), tall: LayoutBox[] = [], placed: LayoutBox[] = [];
+  for (const original of input) {
+    const parentShift = original.parent ? inherited.get(original.parent) || 0 : 0;
+    const origin = original.y + parentShift;
+    const box = { ...original, y: origin };
+    const large = box.h + gap * 2 > band * 32;
+    for (let pass = 0; pass <= placed.length; pass++) {
+      let target = box.y;
+      const check = (others: LayoutBox[] | undefined) => {
+        if (!others) return;
+        for (const other of others) {
+          if (box.x < other.x + other.w + gap && box.x + box.w + gap > other.x &&
+              box.y < other.y + other.h + gap && box.y + box.h + gap > other.y) {
+            target = Math.max(target, other.y + other.h + gap);
+          }
+        }
+      };
+      if (large || !(Math.abs(box.y) < 1e15)) check(placed);
+      else {
+        check(tall);
+        const high = Math.floor((box.y + box.h + gap) / band);
+        for (let i = Math.floor((box.y - gap) / band); i <= high; i++) check(bins.get(i));
+      }
+      if (target === box.y) break;
+      box.y = target;
+    }
+    const delta = box.y - origin;
+    if (delta) offsets.set(box.id, delta);
+    inherited.set(box.id, parentShift + delta);
+    placed.push(box);
+    if (large || !(Math.abs(box.y) < 1e15)) tall.push(box);
+    else {
+      const high = Math.floor((box.y + box.h) / band);
+      for (let i = Math.floor(box.y / band); i <= high; i++) {
+        const bin = bins.get(i);
+        if (bin) bin.push(box); else bins.set(i, [box]);
+      }
+    }
   }
-  if(delta)offsets.set(box.id,delta);
- }
- return offsets;
+  return offsets;
 }
 
 // Preview from the drag-start geometry every frame, so neighbours return when

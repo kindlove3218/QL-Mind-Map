@@ -1,10 +1,11 @@
 {
   "name": "ql-mindmap",
-  "version": "0.2.14",
+  "version": "0.2.15",
   "private": true,
   "scripts": {
     "build": "node build.mjs",
     "check": "tsc --noEmit",
+    "pretest": "node test/check-suite.mjs",
     "test": "tsx --test test/*.test.ts"
   },
   "devDependencies": {

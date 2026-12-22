@@ -1,6 +1,7 @@
 import { canSave } from './model';
 
 export interface SavePort {
+  isCurrentFile(): boolean;
   snapshot(base: string): Promise<void>;
   process(update: (disk: string) => string): Promise<unknown>;
   recover(latest: string, error: unknown): Promise<void>;
@@ -17,6 +18,11 @@ export class SaveCoordinator {
   private running?: Promise<void>;
   private snapshotted = false;
   constructor(base: string, private port: SavePort) { this.base = this.latest = base; }
+  acceptExternal(text: string) {
+    if (this.blocked || this.running) throw Error('Cannot replace an active save');
+    this.base = this.latest = text;
+    this.snapshotted = false;
+  }
   get pending() { return !!this.running; }
   get settled(): Promise<void> { return this.running || Promise.resolve(); }
   enqueue(text: string): Promise<void> {
@@ -33,13 +39,23 @@ export class SaveCoordinator {
     }
     return this.running;
   }
+  private checkFile() {
+    // An identical replacement at the same path passes a content-only check.
+    if (!this.port.isCurrentFile()) throw new Error('原文件已删除或被替换');
+  }
   private async drain() {
     try {
       while (this.queued !== undefined) {
         const desired = this.queued; this.queued = undefined;
         if (desired === this.base) continue;
-        if (!this.snapshotted) { await this.port.snapshot(this.base); this.snapshotted = true; }
+        if (!this.snapshotted) {
+          this.checkFile();
+          await this.port.snapshot(this.base);
+          this.snapshotted = true;
+        }
+        this.checkFile();
         await this.port.process(disk => {
+          this.checkFile();
           if (!canSave(disk, this.base, desired)) throw new Error('文件被其他窗口或同步程序修改');
           return desired;
         });

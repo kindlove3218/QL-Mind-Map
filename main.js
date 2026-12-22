@@ -23,6 +23,372 @@ __export(main_exports, {
   default: () => MindMapPlugin
 });
 module.exports = __toCommonJS(main_exports);
+var import_obsidian5 = require("obsidian");
+
+// src/dialogs.ts
+var import_obsidian = require("obsidian");
+function button(parent, label, action, title = label, cls = "") {
+  const el = parent.createEl("button", { text: label, cls, attr: { "aria-label": title, title } });
+  el.addEventListener("click", () => {
+    Promise.resolve(action()).catch(reportError);
+  });
+  return el;
+}
+function reportError(error) {
+  console.error("[QL Mind Map]", error);
+  new import_obsidian.Notice("QL Mind Map\uFF1A" + (error instanceof Error ? error.message : String(error)), 8e3);
+}
+var EditModal = class extends import_obsidian.Modal {
+  constructor(app, heading, value, multiline, done) {
+    super(app);
+    this.heading = heading;
+    this.value = value;
+    this.multiline = multiline;
+    this.done = done;
+  }
+  onOpen() {
+    this.titleEl.setText(this.heading);
+    this.contentEl.addClass("qlm-modal");
+    const input = this.multiline ? this.contentEl.createEl("textarea", { cls: "qlm-edit-detail" }) : this.contentEl.createEl("input", { type: "text" });
+    input.value = this.value;
+    input.setAttr("aria-label", this.heading);
+    if (this.multiline) this.contentEl.createEl("p", { text: "\u652F\u6301 Markdown\u3001[[\u7B14\u8BB0\u94FE\u63A5]] \u548C ![[\u672C\u5730\u56FE\u7247]]\u3002\u2318 Enter \u4FDD\u5B58\u3002", cls: "qlm-muted" });
+    const actions = this.contentEl.createDiv("qlm-modal-actions");
+    const save = () => {
+      const result = this.done(input.value);
+      if (result === false) return;
+      this.close();
+      Promise.resolve(result).catch(reportError);
+    };
+    button(actions, "\u53D6\u6D88", () => this.close());
+    button(actions, "\u4FDD\u5B58", save, "\u4FDD\u5B58", "mod-cta");
+    input.addEventListener("keydown", (event) => {
+      const e = event;
+      if (e.key === "Enter" && (!this.multiline || e.metaKey || e.ctrlKey) && !e.isComposing) {
+        e.preventDefault();
+        save();
+      }
+    });
+    input.focus();
+    if (!this.multiline) input.select();
+  }
+};
+var ImagePreview = class extends import_obsidian.Modal {
+  constructor(app, file) {
+    super(app);
+    this.file = file;
+  }
+  onOpen() {
+    this.modalEl.addClass("qlm-image-modal");
+    this.titleEl.setText(this.file.basename);
+    const controls = this.contentEl.createDiv("qlm-preview-controls");
+    const frame = this.contentEl.createDiv("qlm-preview-frame");
+    const img = frame.createEl("img", { attr: { src: this.app.vault.getResourcePath(this.file), alt: this.file.basename } });
+    button(controls, "\u9002\u5E94\u7A97\u53E3", () => frame.removeClass("is-actual"));
+    button(controls, "\u539F\u59CB\u5C3A\u5BF8", () => frame.addClass("is-actual"));
+    button(controls, "\u5173\u95ED", () => this.close());
+    img.addEventListener("dblclick", () => frame.toggleClass("is-actual", !frame.hasClass("is-actual")));
+  }
+};
+var FilePicker = class extends import_obsidian.FuzzySuggestModal {
+  constructor(app, filter, chosen) {
+    super(app);
+    this.filter = filter;
+    this.chosen = chosen;
+    this.setPlaceholder("\u641C\u7D22\u7B14\u8BB0\u6216\u9644\u4EF6\u2026");
+  }
+  getItems() {
+    return this.app.vault.getFiles().filter(this.filter);
+  }
+  getItemText(file) {
+    return file.path;
+  }
+  onChooseItem(file) {
+    Promise.resolve(this.chosen(file)).catch(reportError);
+  }
+};
+
+// src/settings.ts
+var import_obsidian2 = require("obsidian");
+
+// src/lines.ts
+function rgb(value) {
+  const hex = value.match(/^#([0-9a-f]{6}|[0-9a-f]{3})$/i)?.[1];
+  if (hex) {
+    const h = hex.length === 3 ? [...hex].map((c) => c + c).join("") : hex;
+    return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
+  }
+  const normalized = value.startsWith("color(srgb") ? value.replace("color(srgb", "") : value.replace(/^rgba?\(/, "");
+  const numbers = normalized.match(/[\d.]+/g)?.slice(0, 3).map(Number);
+  return numbers?.length === 3 ? numbers.map((n) => Math.round(Math.max(0, Math.min(255, n * (value.startsWith("color(srgb") ? 255 : 1))))) : [255, 255, 255];
+}
+function contrast(a, b) {
+  const lum = (c) => c.map((x2) => {
+    const s = x2 / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  }).reduce((s, x2, i) => s + x2 * [0.2126, 0.7152, 0.0722][i], 0);
+  const x = lum(a), y = lum(b);
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+}
+function lineColor(background, mode = "auto", custom) {
+  if (mode === "custom" && custom && /^#[0-9a-f]{6}$/i.test(custom)) return custom;
+  const bg = rgb(background), black = [0, 0, 0], white = [255, 255, 255];
+  const end = contrast(bg, black) > contrast(bg, white) ? black : white;
+  let color = bg.map((n) => 255 - n);
+  if (mode !== "inverse" || contrast(bg, color) < 3) {
+    color = end;
+    for (let alpha = 0.5; alpha <= 1; alpha += 0.025) {
+      const candidate = bg.map((n, i) => Math.round(n + (end[i] - n) * alpha));
+      if (contrast(bg, candidate) >= 3) {
+        color = candidate;
+        break;
+      }
+    }
+  }
+  return "#" + color.map((n) => n.toString(16).padStart(2, "0")).join("");
+}
+function edgePath(a, b, c, d, shape = "curve") {
+  if (shape === "straight") return `M ${a} ${b} L ${c} ${d}`;
+  if (shape === "elbow") {
+    const mid = (a + c) / 2;
+    return `M ${a} ${b} H ${mid} V ${d} H ${c}`;
+  }
+  return `M ${a} ${b} C ${a + (c - a) / 2} ${b}, ${c - (c - a) / 2} ${d}, ${c} ${d}`;
+}
+
+// src/palettes.ts
+var palettes = {
+  theme: { name: "\u8DDF\u968F\u4E3B\u9898", colors: [] },
+  meadow: { name: "\u6797\u95F4", colors: ["#478568", "#5687a6", "#b88a47", "#9372a6", "#ac6666"] },
+  ocean: { name: "\u6D77\u5CB8", colors: ["#347eac", "#458f92", "#6676ad", "#429575", "#937fa8"] },
+  sunset: { name: "\u65E5\u843D", colors: ["#c47546", "#bf657d", "#a18145", "#9271a6", "#65888c"] },
+  candy: { name: "\u7F24\u7EB7", colors: ["#bd6080", "#648ac4", "#7e9e50", "#b58b3e", "#9670b5"] },
+  graphite: { name: "\u77F3\u58A8", colors: ["#717985", "#8a7e73", "#6f8682", "#80788d"] }
+};
+function readableColor(color, background) {
+  const original = rgb(color), bg = rgb(background), end = contrast(bg, [0, 0, 0]) > contrast(bg, [255, 255, 255]) ? 0 : 255;
+  for (let step = 0; step <= 20; step++) {
+    const c = original.map((n) => Math.round(n + (end - n) * step / 20));
+    if (contrast(c, bg) >= 3) return "#" + c.map((n) => n.toString(16).padStart(2, "0")).join("");
+  }
+  return end ? "#ffffff" : "#000000";
+}
+
+// src/settings.ts
+function appearance(el, plugin) {
+  el.addClass("qlm-appearance");
+  new import_obsidian2.Setting(el).setName("\u753B\u5E03\u4E0E\u8282\u70B9").setHeading();
+  const update = async () => {
+    await plugin.persist();
+    plugin.refreshViews();
+  };
+  const addSlider = (setting, key, min, max, step, fallback) => {
+    setting.addSlider((slider) => {
+      slider.setLimits(min, max, step).setValue(plugin.prefs[key] || fallback);
+      if (!(0, import_obsidian2.requireApiVersion)("1.13.0")) {
+        const input = slider.sliderEl;
+        const value = setting.controlEl.createEl("output", { text: input.value });
+        input.addEventListener("input", () => {
+          value.value = input.value;
+        });
+      }
+      slider.onChange(async (value) => {
+        plugin.prefs[key] = value;
+        await update();
+      });
+    });
+  };
+  const schemes = el.createDiv("qlm-palettes");
+  for (const [id, scheme] of Object.entries(palettes)) {
+    const card = schemes.createEl("button", { cls: "qlm-palette-card", attr: { "aria-pressed": String((plugin.prefs.palette || "theme") === id) } });
+    card.createSpan({ text: scheme.name });
+    const dots = card.createSpan("qlm-palette-dots");
+    for (const color of scheme.colors) dots.createSpan().setCssStyles({ backgroundColor: color });
+    card.addEventListener("click", async () => {
+      plugin.prefs.palette = id;
+      await update();
+      el.empty();
+      appearance(el, plugin);
+    });
+  }
+  el.createEl("p", { cls: "setting-item-description", text: "\u914D\u8272\u6309\u5C42\u7EA7\u5E94\u7528\u4E8E\u6240\u6709\u5BFC\u56FE\uFF1A\u540C\u5C42\u8282\u70B9\u540C\u8272\uFF0C\u4E0D\u540C\u5C42\u7EA7\u4F9D\u6B21\u533A\u5206\u3002\u81EA\u5B9A\u4E49\u8282\u70B9\u989C\u8272\u3001\u8282\u70B9\u80CC\u666F\u53CA\u8FDE\u7EBF\u989C\u8272\u8BBE\u7F6E\u4F18\u5148\u3002" });
+  new import_obsidian2.Setting(el).setName("\u753B\u5E03\u4E3B\u9898").setDesc("\u8DDF\u968F\u4E3B\u9898\u65F6\uFF0C\u80CC\u666F\u4E0E\u6587\u5B57\u4F1A\u968F Obsidian \u7684\u660E\u6697\u6A21\u5F0F\u548C\u4E3B\u9898\u81EA\u52A8\u53D8\u5316\u3002").addDropdown((d) => d.addOptions({ auto: "\u8DDF\u968F Obsidian \u4E3B\u9898", paper: "\u7EB8\u767D", warm: "\u6696\u7EB8", dark: "\u6DF1\u8272" }).setValue(plugin.prefs.theme).onChange(async (v) => {
+    plugin.prefs.theme = v;
+    await update();
+  }));
+  for (const [key, label, fallback] of [["background", "\u753B\u5E03\u80CC\u666F", "#ffffff"], ["surface", "\u8282\u70B9\u80CC\u666F", "#f5f5f6"], ["ink", "\u6587\u5B57\u989C\u8272", "#30343b"]]) {
+    new import_obsidian2.Setting(el).setName(label).setDesc(plugin.prefs[key] ? "\u5DF2\u4F7F\u7528\u81EA\u5B9A\u4E49\u989C\u8272" : "\u4F7F\u7528\u6240\u9009\u4E3B\u9898\u7684\u989C\u8272").addColorPicker((c) => c.setValue(plugin.prefs[key] || fallback).onChange(async (v) => {
+      plugin.prefs[key] = v;
+      await update();
+    })).addButton((b) => b.setButtonText("\u6062\u590D\u4E3B\u9898").onClick(async () => {
+      delete plugin.prefs[key];
+      await update();
+      el.empty();
+      appearance(el, plugin);
+    }));
+  }
+  new import_obsidian2.Setting(el).setName("\u677E\u624B\u540E\u5E73\u6ED1\u6574\u7406").setDesc("\u62D6\u52A8\u65F6\u5176\u4ED6\u8282\u70B9\u4FDD\u6301\u539F\u4F4D\uFF0C\u677E\u624B\u540E\u81EA\u52A8\u6574\u7406\u91CD\u53E0\u5E76\u8212\u5C55\u5206\u652F\u3002\u6B64\u5F00\u5173\u63A7\u5236\u6574\u7406\u52A8\u753B\u3002").addToggle((t) => t.setValue(plugin.prefs.smoothMotion !== false).onChange(async (value) => {
+    plugin.prefs.smoothMotion = value;
+    await update();
+  }));
+  new import_obsidian2.Setting(el).setName("\u8282\u70B9\u5FEB\u6377\u5DE5\u5177\u6761").setDesc("\u5728\u9009\u4E2D\u8282\u70B9\u65C1\u663E\u793A\u5B50\u8282\u70B9\u3001\u5F85\u529E\u3001\u5907\u6CE8\u3001\u5173\u7CFB\u7EBF\u548C\u6837\u5F0F\uFF1B\u7F16\u8F91\u548C\u62D6\u52A8\u65F6\u9690\u85CF\u3002").addDropdown((d) => d.addOptions({ select: "\u9009\u4E2D\u65F6\u663E\u793A", repeat: "\u518D\u6B21\u70B9\u51FB\u8282\u70B9\u65F6\u663E\u793A", off: "\u5173\u95ED" }).setValue(plugin.prefs.nodeTools || "select").onChange(async (value) => {
+    plugin.prefs.nodeTools = value;
+    await update();
+  }));
+  new import_obsidian2.Setting(el).setName("\u5F85\u529E\u8FDB\u5EA6\u6761").setDesc("\u663E\u793A\u6BCD\u8282\u70B9\u7684\u6C47\u603B\u8FDB\u5EA6\u6761\uFF1B\u5173\u95ED\u540E\u4ECD\u663E\u793A\u5B8C\u6210\u6570\u91CF\u3002").addToggle((t) => t.setValue(plugin.prefs.taskProgressBar !== false).onChange(async (value) => {
+    plugin.prefs.taskProgressBar = value;
+    await update();
+  }));
+  addSlider(new import_obsidian2.Setting(el).setName("\u8282\u70B9\u5B57\u53F7"), "fontSize", 11, 24, 1, 13);
+  new import_obsidian2.Setting(el).setName("\u8FDE\u63A5\u7EBF").setHeading();
+  new import_obsidian2.Setting(el).setName("\u8FDE\u7EBF\u989C\u8272\u6A21\u5F0F").setDesc("\u81EA\u52A8\u53CD\u5DEE\u4F1A\u968F\u5B9E\u9645\u753B\u5E03\u80CC\u666F\u66F4\u65B0\uFF1B\u53CD\u8272\u5728\u7070\u8272\u80CC\u666F\u4E0A\u4F1A\u81EA\u52A8\u589E\u5F3A\u5BF9\u6BD4\u3002").addDropdown((d) => d.addOptions({ auto: "\u81EA\u52A8\u53CD\u5DEE\uFF08\u63A8\u8350\uFF09", inverse: "\u80CC\u666F\u53CD\u8272", custom: "\u81EA\u5B9A\u4E49\u989C\u8272" }).setValue(plugin.prefs.lineMode || "auto").onChange(async (value) => {
+    plugin.prefs.lineMode = value;
+    await update();
+  }));
+  new import_obsidian2.Setting(el).setName("\u81EA\u5B9A\u4E49\u8FDE\u7EBF\u989C\u8272").setDesc("\u9009\u62E9\u989C\u8272\u540E\u5207\u6362\u4E3A\u81EA\u5B9A\u4E49\u6A21\u5F0F\u3002").addColorPicker((c) => c.setValue(plugin.prefs.lineColor || "#9aa8bd").onChange(async (value) => {
+    plugin.prefs.lineColor = value;
+    plugin.prefs.lineMode = "custom";
+    await update();
+  }));
+  addSlider(new import_obsidian2.Setting(el).setName("\u8FDE\u7EBF\u7C97\u7EC6").setDesc("\u7F29\u653E\u753B\u5E03\u65F6\u4FDD\u6301\u5C4F\u5E55\u4E0A\u7684\u7EBF\u6761\u7C97\u7EC6\u3002"), "lineWidth", 1, 5, 0.5, 2);
+  new import_obsidian2.Setting(el).setName("\u8FDE\u7EBF\u5F62\u72B6").addDropdown((d) => d.addOptions({ curve: "\u5E73\u6ED1\u66F2\u7EBF", straight: "\u76F4\u7EBF", elbow: "\u6298\u7EBF" }).setValue(plugin.prefs.lineShape || "curve").onChange(async (value) => {
+    plugin.prefs.lineShape = value;
+    await update();
+  }));
+  new import_obsidian2.Setting(el).setName("\u7EBF\u578B").addDropdown((d) => d.addOptions({ solid: "\u5B9E\u7EBF", dash: "\u865A\u7EBF", dot: "\u70B9\u7EBF" }).setValue(plugin.prefs.linePattern || "solid").onChange(async (value) => {
+    plugin.prefs.linePattern = value;
+    await update();
+  }));
+  new import_obsidian2.Setting(el).setName("\u91CD\u7F6E\u6837\u5F0F").addButton((b) => b.setButtonText("\u5168\u90E8\u8DDF\u968F\u4E3B\u9898").onClick(async () => {
+    plugin.prefs.theme = "auto";
+    delete plugin.prefs.palette;
+    delete plugin.prefs.background;
+    delete plugin.prefs.surface;
+    delete plugin.prefs.ink;
+    delete plugin.prefs.fontSize;
+    delete plugin.prefs.lineMode;
+    delete plugin.prefs.lineColor;
+    delete plugin.prefs.lineWidth;
+    delete plugin.prefs.lineShape;
+    delete plugin.prefs.linePattern;
+    await update();
+    el.empty();
+    appearance(el, plugin);
+  }));
+}
+var AppearanceModal = class extends import_obsidian2.Modal {
+  constructor(app, plugin) {
+    super(app);
+    this.plugin = plugin;
+  }
+  onOpen() {
+    this.modalEl.addClass("qlm-appearance-modal");
+    this.titleEl.setText("\u5BFC\u56FE\u683C\u5F0F\u4E0E\u6837\u5F0F");
+    appearance(this.contentEl.createDiv(), this.plugin);
+    button(this.contentEl, "\u5173\u95ED", () => this.close());
+  }
+};
+var FolderPicker = class extends import_obsidian2.FuzzySuggestModal {
+  constructor(app, chosen) {
+    super(app);
+    this.chosen = chosen;
+    this.setPlaceholder("\u641C\u7D22\u9ED8\u8BA4\u4FDD\u5B58\u6587\u4EF6\u5939\u2026");
+  }
+  getItems() {
+    return this.app.vault.getAllLoadedFiles().filter((f) => f instanceof import_obsidian2.TFolder);
+  }
+  getItemText(folder) {
+    return folder.isRoot() ? "\u4ED3\u5E93\u6839\u76EE\u5F55" : folder.path;
+  }
+  onChooseItem(folder) {
+    this.chosen(folder.isRoot() ? "" : folder.path);
+  }
+};
+function showArchived(plugin) {
+  const modal = new import_obsidian2.Modal(plugin.app);
+  modal.titleEl.setText("\u5DF2\u79FB\u9664\u5BFC\u56FE\u7684\u8BB0\u5F55");
+  const items = plugin.prefs.archived || [];
+  if (!items.length) modal.contentEl.createEl("p", { text: "\u6CA1\u6709\u5DF2\u79FB\u9664\u7684\u8BB0\u5F55\u3002" });
+  for (const item of [...items].reverse()) {
+    const row = modal.contentEl.createDiv("qlm-history-row");
+    row.createSpan({ text: item.path + " \xB7 " + new Date(item.removedAt).toLocaleString() });
+    if (item.snapshots.length) {
+      button(row, "\u67E5\u770B\u5FEB\u7167", () => {
+        const list = new import_obsidian2.Modal(plugin.app);
+        list.titleEl.setText(item.path);
+        for (const snapshot of [...item.snapshots].reverse()) {
+          const entry = list.contentEl.createDiv("qlm-history-row");
+          entry.createSpan({ text: new Date(snapshot.time).toLocaleString() + " \xB7 " + snapshot.label });
+          button(entry, "\u9884\u89C8", () => {
+            const view = new import_obsidian2.Modal(plugin.app);
+            view.contentEl.createEl("pre", { text: snapshot.text, cls: "qlm-snapshot-preview" });
+            view.open();
+          });
+          button(entry, "\u53E6\u5B58\u4E3A\u65B0\u5BFC\u56FE", async () => {
+            await plugin.ensureFolder(plugin.prefs.folder);
+            const title = item.path.split("/").pop().replace(/\.md$/i, "");
+            const path = plugin.uniquePath(plugin.prefs.folder, title + " - \u627E\u56DE");
+            const copy = await plugin.app.vault.create(path, snapshot.text);
+            if (item.prefs) plugin.prefs.files[copy.path] = structuredClone(item.prefs);
+            plugin.prefs.history[copy.path] = structuredClone(item.snapshots);
+            await plugin.persist();
+            new import_obsidian2.Notice("\u5DF2\u53E6\u5B58\u4E3A " + copy.path);
+          });
+        }
+        list.open();
+      });
+    }
+    button(row, "\u79FB\u9664\u8BB0\u5F55", () => {
+      const confirm = new import_obsidian2.Modal(plugin.app);
+      confirm.titleEl.setText("\u6C38\u4E45\u79FB\u9664\u6B64\u8BB0\u5F55\u548C\u6240\u6709\u5FEB\u7167\uFF1F");
+      confirm.contentEl.createEl("p", { text: item.path + " \xB7 \u4E0D\u4F1A\u4FEE\u6539 Markdown \u6587\u4EF6\u3002" });
+      button(confirm.contentEl, "\u53D6\u6D88", () => confirm.close());
+      button(confirm.contentEl, "\u786E\u8BA4\u79FB\u9664", async () => {
+        const index = items.indexOf(item);
+        if (index === -1) return;
+        items.splice(index, 1);
+        try {
+          await plugin.persist();
+        } catch (error) {
+          items.splice(index, 0, item);
+          throw error;
+        }
+        confirm.close();
+        modal.close();
+        showArchived(plugin);
+      }, "\u6C38\u4E45\u79FB\u9664", "mod-warning");
+      confirm.open();
+    });
+  }
+  modal.open();
+}
+var MindMapSettings = class extends import_obsidian2.PluginSettingTab {
+  constructor(app, plugin) {
+    super(app, plugin);
+    this.plugin = plugin;
+  }
+  display() {
+    const { containerEl: el } = this;
+    el.empty();
+    el.createEl("p", { text: "\u7528\u601D\u7EF4\u5BFC\u56FE\u6574\u7406\u60F3\u6CD5\u3001\u89C4\u5212\u9879\u76EE\u4E0E\u5B89\u6392\u751F\u6D3B\u3002\u652F\u6301\u81EA\u7531\u62D6\u52A8\u3001\u5F85\u529E\u8FDB\u5EA6\u3001\u8DE8\u5206\u652F\u5173\u7CFB\u7EBF\uFF0C\u4EE5\u53CA\u5907\u6CE8\u3001\u56FE\u7247\u548C\u7B14\u8BB0\u53CC\u94FE\uFF1B\u63D0\u4F9B\u4E13\u6CE8\u89C6\u56FE\u4E0E\u591A\u79CD\u914D\u8272\u3002\u5185\u5BB9\u4FDD\u5B58\u5728\u672C\u5730 Markdown \u6587\u4EF6\u4E2D\uFF0C\u968F\u65F6\u53EF\u4EE5\u56DE\u5230\u7B14\u8BB0\u7EE7\u7EED\u7F16\u8F91\u3002" });
+    new import_obsidian2.Setting(el).setName("\u6587\u4EF6\u4E0E\u6253\u5F00\u65B9\u5F0F").setHeading();
+    new import_obsidian2.Setting(el).setName("\u9ED8\u8BA4\u4FDD\u5B58\u6587\u4EF6\u5939").setDesc("\u65B0\u5EFA\u8111\u56FE\u4FDD\u5B58\u5728\u6B64\u6587\u4EF6\u5939\u3002\u53EF\u9009\u62E9\u5DF2\u6709\u6587\u4EF6\u5939\uFF0C\u6216\u8F93\u5165\u65B0\u8DEF\u5F84\uFF1B\u7559\u7A7A\u4FDD\u5B58\u5230\u4ED3\u5E93\u6839\u76EE\u5F55\u3002").addText((t) => t.setPlaceholder("\u4F8B\u5982\uFF1A\u7B14\u8BB0/\u601D\u7EF4\u5BFC\u56FE").setValue(this.plugin.prefs.folder).onChange(async (value) => {
+      this.plugin.prefs.folder = value.trim().replace(/^\/+|\/+$/g, "");
+      await this.plugin.persist();
+    })).addButton((b) => b.setButtonText("\u9009\u62E9\u6587\u4EF6\u5939").onClick(() => new FolderPicker(this.app, async (path) => {
+      this.plugin.prefs.folder = path;
+      await this.plugin.persist();
+      this.display();
+    }).open()));
+    new import_obsidian2.Setting(el).setName("\u81EA\u52A8\u6253\u5F00 QL \u5BFC\u56FE").setDesc("\u53EA\u8BC6\u522B ql-mindmap: true \u7684\u7B14\u8BB0\u3002").addToggle((t) => t.setValue(this.plugin.prefs.autoOpen).onChange(async (value) => {
+      this.plugin.prefs.autoOpen = value;
+      await this.plugin.persist();
+    }));
+    new import_obsidian2.Setting(el).setName("\u5DF2\u79FB\u9664\u5BFC\u56FE\u7684\u8BB0\u5F55").setDesc("\u67E5\u770B\u3001\u53E6\u5B58\u6216\u6E05\u7406\u5220\u9664\u5BFC\u56FE\u540E\u4FDD\u7559\u7684\u5386\u53F2\u8BB0\u5F55\u3002").addButton((b) => b.setButtonText("\u7BA1\u7406\u8BB0\u5F55").onClick(() => showArchived(this.plugin)));
+    appearance(el.createDiv(), this.plugin);
+    el.createEl("p", { cls: "setting-item-description", text: "\u7B2C\u4E00\u6B21\u4F7F\u7528\uFF1F\u6253\u5F00\u5BFC\u56FE\u53F3\u4E0A\u89D2\u201C\u22EF \u2192 \u64CD\u4F5C\u8BF4\u660E\u201D\uFF0C\u53EF\u6309\u529F\u80FD\u67E5\u770B\u548C\u641C\u7D22\u3002\u5F53\u524D\u7248\u672C\uFF1A" + this.plugin.manifest.version });
+  }
+};
 
 // src/model.ts
 var uid = () => "n" + crypto.randomUUID().replace(/-/g, "").slice(0, 16);
@@ -44,6 +410,20 @@ function removeIndent(s, width) {
   while (i < s.length && /[ \t]/.test(s[i]) && count < width) count += s[i++] === "	" ? 4 : 1;
   return s.slice(i);
 }
+function noteLine(line) {
+  return /^(?:<!--\/?ql-note-->|<!--ql-note-text:)/.test(line.trim()) ? "<!--ql-note-text:" + encodeURIComponent(line) + "-->" : line;
+}
+function readNoteLine(line) {
+  const match = line.match(/^<!--ql-note-text:(.*)-->$/);
+  if (match) {
+    try {
+      const decoded = decodeURIComponent(match[1]);
+      if (noteLine(decoded) === line) return decoded;
+    } catch {
+    }
+  }
+  return line;
+}
 function parse(text) {
   const { frontmatter, body } = splitFrontmatter(text);
   const doc = { frontmatter, roots: [], prefix: [], newline: text.includes("\r\n") ? "\r\n" : "\n" };
@@ -55,7 +435,7 @@ function parse(text) {
   const lines = body.replace(/\r\n/g, "\n").split("\n");
   if (lines.at(-1) === "") lines.pop();
   for (const line of lines) {
-    if (current && line.trim() === "<!--ql-note-->") {
+    if (current && !fence && line.trim() === "<!--ql-note-->") {
       noteBlock = true;
       continue;
     }
@@ -64,7 +444,7 @@ function parse(text) {
       continue;
     }
     if (noteBlock && current) {
-      current.node.detail.push(removeIndent(line, current.indent));
+      current.node.detail.push(readNoteLine(removeIndent(line, current.indent)));
       continue;
     }
     if (!fence && /^<!--ql-rel:.*-->$/.test(line.trim())) {
@@ -91,15 +471,16 @@ function parse(text) {
       continue;
     }
     const item = node(bullet[2] || "");
-    item.text = item.text.replace(/^\[([ xX])\]\s*/, (_all, done) => {
+    item.text = item.text.replace(/^\[([ xX])\](?:[ \t]+|$)/, (_all, done) => {
       item.task = done.toLowerCase() === "x";
       return "";
     });
-    let multiline = false;
+    let multiline = false, literal = false;
     item.text = item.text.replace(/\s*<!--ql:([^>]*?)-->/g, (_all, attrs) => {
       for (const part of attrs.split(";")) {
         if (/^id=[\w-]+$/.test(part)) item.id = part.slice(3);
         if (/^marker=(red|yellow|green|blue)$/.test(part)) item.marker = part.slice(7);
+        if (part === "literal") literal = true;
         if (part === "multiline") multiline = true;
         if (part === "now") item.now = true;
         if (part === "minor") item.minor = true;
@@ -111,7 +492,9 @@ function parse(text) {
       item.color ||= color;
       return "";
     });
-    if (multiline) item.text = item.text.replace(/<br>/g, "\n").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+    if (multiline) item.text = item.text.replace(/<br>/g, "\n");
+    if (literal) item.text = item.text.replace(/&#91;/g, "[").replace(/&#32;/g, " ").replace(/&#9;/g, "	");
+    if (multiline || literal) item.text = item.text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
     if (used.has(item.id)) item.id = uid();
     used.add(item.id);
     const indent = indentWidth(bullet[1]);
@@ -129,11 +512,19 @@ function serialize(doc) {
     const metadata = [`id=${n.id}`, ...n.marker ? [`marker=${n.marker}`] : [], ...n.now ? ["now"] : [], ...n.minor ? ["minor"] : [], ...n.color ? [`color=${n.color}`] : []];
     const multiline = /[\r\n]/.test(n.text);
     if (multiline) metadata.push("multiline");
-    const title = multiline ? n.text.replace(/\r\n?/g, "\n").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br>") : n.text;
+    const literal = /^\[[ xX]\]|<!--(?:ql|color):|^[ \t]|[ \t]$/.test(n.text);
+    let title = n.text;
+    if (multiline || literal) {
+      title = title.replace(/\r\n?/g, "\n").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br>");
+    }
+    if (literal) {
+      metadata.push("literal");
+      title = title.replace(/^\[/, "&#91;").replace(/^[ \t]+|[ \t]+$/g, (spaces) => spaces.replace(/ /g, "&#32;").replace(/\t/g, "&#9;"));
+    }
     lines.push(`${"	".repeat(depth)}- ${n.task === void 0 ? "" : n.task ? "[x] " : "[ ] "}${title} <!--ql:${metadata.join(";")}-->`);
     if (n.detail.length) {
       lines.push("	".repeat(depth + 1) + "<!--ql-note-->");
-      for (const detail of n.detail) lines.push(detail ? "	".repeat(depth) + detail : "");
+      for (const detail of n.detail) lines.push(detail ? "	".repeat(depth) + noteLine(detail) : "");
       lines.push("	".repeat(depth + 1) + "<!--/ql-note-->");
     }
     for (const child of n.children) visit(child, depth + 1);
@@ -182,10 +573,19 @@ function moveNode(doc, id, targetId, position = "child") {
   }
   return true;
 }
-function duplicateNode(source) {
-  const copy = structuredClone(source);
-  allNodes(copy).forEach((n) => n.id = uid());
-  return copy;
+function copyBranches(doc, roots, relations = []) {
+  const copies = structuredClone(roots);
+  const ids = /* @__PURE__ */ new Map();
+  for (const root of copies) for (const n of allNodes(root)) {
+    const next = uid();
+    ids.set(n.id, next);
+    n.id = next;
+  }
+  for (const edge of [...relations]) {
+    const from = ids.get(edge.from), to = ids.get(edge.to);
+    if (from && to) (doc.relations ||= []).push({ ...structuredClone(edge), id: uid(), from, to });
+  }
+  return copies;
 }
 function importMarkdown(text, title) {
   let doc = parse(text);
@@ -207,6 +607,222 @@ function template(title) {
   return serialize({ frontmatter: "---\nql-mindmap: true\n---\n", prefix: [], roots: [root], newline: "\n" });
 }
 
+// src/storage.ts
+function archiveMap(prefs, path) {
+  const settings = prefs.files[path], snapshots = prefs.history[path];
+  if (!settings && !snapshots) return false;
+  (prefs.archived ||= []).push({ path, removedAt: Date.now(), prefs: settings, snapshots: snapshots || [] });
+  delete prefs.files[path];
+  delete prefs.history[path];
+  return true;
+}
+function relocateMaps(prefs, oldPath, next, folder) {
+  if (oldPath === next) return false;
+  const paths = folder ? [.../* @__PURE__ */ new Set([...Object.keys(prefs.files), ...Object.keys(prefs.history)])].filter((p) => p.startsWith(oldPath + "/")) : [oldPath];
+  let changed = false;
+  for (const path of paths) {
+    const target = next + path.slice(oldPath.length);
+    if (!prefs.files[path] && !prefs.history[path]) continue;
+    archiveMap(prefs, target);
+    if (prefs.files[path]) prefs.files[target] = prefs.files[path];
+    if (prefs.history[path]) prefs.history[target] = prefs.history[path];
+    delete prefs.files[path];
+    delete prefs.history[path];
+    changed = true;
+  }
+  return changed;
+}
+function addSnapshot(prefs, path, text, label) {
+  const list = prefs.history[path] ||= [];
+  if (list.at(-1)?.text === text) return false;
+  list.push({ time: Date.now(), text, label });
+  if (list.length > 30) list.splice(0, list.length - 30);
+  return true;
+}
+
+// src/collisions.ts
+function separateOverlaps(input, gap = 18) {
+  const offsets = /* @__PURE__ */ new Map();
+  const inherited = /* @__PURE__ */ new Map();
+  const band = 128;
+  const bins = /* @__PURE__ */ new Map(), tall = [], placed = [];
+  for (const original of input) {
+    const parentShift = original.parent ? inherited.get(original.parent) || 0 : 0;
+    const origin = original.y + parentShift;
+    const box = { ...original, y: origin };
+    const large = box.h + gap * 2 > band * 32;
+    for (let pass = 0; pass <= placed.length; pass++) {
+      let target = box.y;
+      const check = (others) => {
+        if (!others) return;
+        for (const other of others) {
+          if (box.x < other.x + other.w + gap && box.x + box.w + gap > other.x && box.y < other.y + other.h + gap && box.y + box.h + gap > other.y) {
+            target = Math.max(target, other.y + other.h + gap);
+          }
+        }
+      };
+      if (large || !(Math.abs(box.y) < 1e15)) check(placed);
+      else {
+        check(tall);
+        const high = Math.floor((box.y + box.h + gap) / band);
+        for (let i = Math.floor((box.y - gap) / band); i <= high; i++) check(bins.get(i));
+      }
+      if (target === box.y) break;
+      box.y = target;
+    }
+    const delta = box.y - origin;
+    if (delta) offsets.set(box.id, delta);
+    inherited.set(box.id, parentShift + delta);
+    placed.push(box);
+    if (large || !(Math.abs(box.y) < 1e15)) tall.push(box);
+    else {
+      const high = Math.floor((box.y + box.h) / band);
+      for (let i = Math.floor(box.y / band); i <= high; i++) {
+        const bin = bins.get(i);
+        if (bin) bin.push(box);
+        else bins.set(i, [box]);
+      }
+    }
+  }
+  return offsets;
+}
+function previewAvoidance(input, moving, dx, dy) {
+  const boxes = input.map((b) => ({ ...b, parent: moving.has(b.id) && !moving.has(b.parent || "") ? null : b.parent, x: b.x + (moving.has(b.id) ? dx : 0), y: b.y + (moving.has(b.id) ? dy : 0) }));
+  boxes.sort((a, b) => Number(moving.has(b.id)) - Number(moving.has(a.id)));
+  const offsets = separateOverlaps(boxes), byId = new Map(boxes.map((b) => [b.id, b]));
+  return new Map(boxes.map((b) => {
+    if (moving.has(b.id)) return [b.id, { x: dx, y: dy }];
+    let y = 0, p = b;
+    while (p) {
+      y += offsets.get(p.id) || 0;
+      p = p.parent ? byId.get(p.parent) : void 0;
+    }
+    return [b.id, { x: 0, y }];
+  }));
+}
+function settleAroundBranch(roots, input, anchorId, gap = 36) {
+  const boxes = new Map(input.map((b) => [b.id, b])), parents = /* @__PURE__ */ new Map(), path = /* @__PURE__ */ new Set();
+  const index = (n, parent) => {
+    if (parent) parents.set(n.id, parent);
+    const children = n.children.map((c) => index(c, n.id));
+    const contains = n.id === anchorId || children.some(Boolean);
+    if (contains) path.add(n.id);
+    return contains;
+  };
+  roots.forEach((n) => index(n));
+  const groups = [], membership = /* @__PURE__ */ new Map();
+  const add = (n, whole) => {
+    const ids = [];
+    const collect = (x2) => {
+      if (boxes.has(x2.id)) ids.push(x2.id);
+      if (whole) x2.children.forEach(collect);
+    };
+    collect(n);
+    if (!ids.length) return;
+    ids.forEach((id) => membership.set(id, n.id));
+    const b = ids.map((id) => boxes.get(id));
+    const x = Math.min(...b.map((v) => v.x)), y = Math.min(...b.map((v) => v.y));
+    groups.push({ id: n.id, parent: null, x, y, w: Math.max(...b.map((v) => v.x + v.w)) - x, h: Math.max(...b.map((v) => v.y + v.h)) - y });
+  };
+  const partition = (n) => {
+    if (n.id === anchorId || !path.has(n.id)) add(n, true);
+    else {
+      add(n, false);
+      n.children.forEach(partition);
+    }
+  };
+  roots.forEach(partition);
+  groups.sort((a, b) => Number(b.id === anchorId) - Number(a.id === anchorId) || a.y - b.y);
+  const shifts = separateOverlaps(groups, gap), globalShift = (id) => shifts.get(membership.get(id) || "") || 0, result = /* @__PURE__ */ new Map();
+  for (const id of membership.keys()) {
+    const delta = globalShift(id) - globalShift(parents.get(id) || "");
+    if (delta) result.set(id, delta);
+  }
+  return result;
+}
+
+// src/edit-layout.ts
+function beginTitleLayout(world, model, parents, lineShape, paintRelations) {
+  const id = model.id;
+  const nodes = Array.from(world.querySelectorAll(".qlm-node"), (el) => ({
+    el,
+    id: el.dataset.nodeId,
+    parent: parents.get(el.dataset.nodeId) ?? null,
+    x: parseFloat(el.style.left),
+    y: parseFloat(el.style.top),
+    w: el.offsetWidth,
+    h: el.offsetHeight,
+    dx: 0,
+    dy: 0
+  }));
+  const edited = nodes.find((n) => n.id === id);
+  if (!edited) return;
+  const descendants = new Set(allNodes(model).slice(1).map((n) => n.id));
+  const minWidth = edited.el.style.minWidth;
+  const paths = Array.from(world.querySelectorAll(".qlm-edges path"), (path) => ({
+    path,
+    from: path.dataset.from,
+    to: path.dataset.to,
+    stem: path.classList.contains("qlm-edge-stem"),
+    original: path.getAttribute("d"),
+    points: path.dataset.points.split(",").map(Number),
+    moved: false
+  }));
+  let lastWidth, lastHeight;
+  function restore() {
+    edited.el.setCssStyles({ minWidth });
+    for (const n of nodes) if (n.dx || n.dy) n.el.setCssStyles({ left: n.x + "px", top: n.y + "px" });
+    for (const p of paths) if (p.moved) {
+      p.path.setAttribute("d", p.original);
+      p.path.dataset.points = p.points.join(",");
+    }
+    paintRelations();
+  }
+  function update() {
+    const width = edited.el.offsetWidth, height = edited.el.offsetHeight;
+    if (lastWidth === width && lastHeight === height) return;
+    lastWidth = width;
+    lastHeight = height;
+    const dw = width - edited.w, dh = height - edited.h;
+    const boxes = nodes.map((n) => ({
+      id: n.id,
+      parent: n.parent,
+      x: n.x + (descendants.has(n.id) ? dw : 0),
+      y: n.y + (descendants.has(n.id) ? dh / 2 : 0),
+      w: (n.id === id ? width : n.w) + 36,
+      h: n.id === id ? height : n.h
+    }));
+    const shifts = previewAvoidance(boxes, /* @__PURE__ */ new Set([id]), 0, 0);
+    for (const n of nodes) {
+      const shift = shifts.get(n.id);
+      const dx = shift.x + (descendants.has(n.id) ? dw : 0);
+      const dy = shift.y + (descendants.has(n.id) ? dh / 2 : 0);
+      if (dx !== shift.x || dy !== shift.y) shifts.set(n.id, { x: dx, y: dy });
+      if (dx === n.dx && dy === n.dy) continue;
+      n.dx = dx;
+      n.dy = dy;
+      n.el.setCssStyles({ left: n.x + n.dx + "px", top: n.y + n.dy + "px" });
+    }
+    for (const p of paths) {
+      const from = shifts.get(p.from), to = shifts.get(p.to);
+      const active = !!(from.x || from.y || to.x || to.y || p.from === id || p.to === id);
+      if (!active && !p.moved) continue;
+      p.moved = active;
+      const [a, b, c, d] = p.points;
+      const points = [
+        a + from.x + (p.from === id ? dw : 0),
+        b + from.y + (p.from === id ? dh / 2 : 0),
+        c + to.x + (p.stem && p.to === id ? dw : 0),
+        d + to.y + (p.to === id ? dh / 2 : 0)
+      ];
+      p.path.dataset.points = points.join(",");
+      p.path.setAttribute("d", edgePath(...points, p.stem ? "straight" : lineShape));
+    }
+    paintRelations();
+  }
+  return { update, restore };
+}
+
 // src/save-coordinator.ts
 var SaveCoordinator = class {
   constructor(base, port) {
@@ -219,6 +835,11 @@ var SaveCoordinator = class {
   queued;
   running;
   snapshotted = false;
+  acceptExternal(text) {
+    if (this.blocked || this.running) throw Error("Cannot replace an active save");
+    this.base = this.latest = text;
+    this.snapshotted = false;
+  }
   get pending() {
     return !!this.running;
   }
@@ -238,6 +859,9 @@ var SaveCoordinator = class {
     }
     return this.running;
   }
+  checkFile() {
+    if (!this.port.isCurrentFile()) throw new Error("\u539F\u6587\u4EF6\u5DF2\u5220\u9664\u6216\u88AB\u66FF\u6362");
+  }
   async drain() {
     try {
       while (this.queued !== void 0) {
@@ -245,10 +869,13 @@ var SaveCoordinator = class {
         this.queued = void 0;
         if (desired === this.base) continue;
         if (!this.snapshotted) {
+          this.checkFile();
           await this.port.snapshot(this.base);
           this.snapshotted = true;
         }
+        this.checkFile();
         await this.port.process((disk) => {
+          this.checkFile();
           if (!canSave(disk, this.base, desired)) throw new Error("\u6587\u4EF6\u88AB\u5176\u4ED6\u7A97\u53E3\u6216\u540C\u6B65\u7A0B\u5E8F\u4FEE\u6539");
           return desired;
         });
@@ -322,6 +949,66 @@ function layoutTree(roots, sizes, positions = {}, foldOffsets = {}) {
   return { nodes, edges, size: { w: maxX + 50, h: maxY + 50 } };
 }
 
+// src/canvas-renderer.ts
+function setPosition(el, x, y) {
+  el.setCssStyles({ left: x + "px", top: y + "px" });
+}
+var CanvasRenderer = class {
+  nodeCache = /* @__PURE__ */ new Map();
+  clear() {
+    this.nodeCache.clear();
+  }
+  draw(world, tree, state) {
+    const svg = world.createSvg("svg", { cls: "qlm-edges", attr: { "aria-hidden": "true" } });
+    world.prepend(svg);
+    const elements = /* @__PURE__ */ new Map();
+    const { visible } = state;
+    const build = (item) => {
+      const n = item.n;
+      const key = JSON.stringify([n.text, n.detail, n.task, n.color, nodeMarker(n), n.children.map((c) => c.id), state.progress.get(n.id), state.collapsed.has(n.id), state.widths[n.id], state.parents.get(n.id) === null, state.taskProgressBar]);
+      let cached = this.nodeCache.get(n.id);
+      if (!cached || cached.el.parentElement !== world || cached.node !== n || cached.key !== key) {
+        cached?.el.remove();
+        cached = { node: n, key, el: state.create(n) };
+        this.nodeCache.set(n.id, cached);
+      }
+      cached.el.toggleClass("is-selected", state.selected(n.id));
+      cached.el.setAttr("aria-selected", String(state.selected(n.id)));
+      elements.set(n.id, cached.el);
+      return { id: item.n.id, children: item.children.map(build) };
+    };
+    const roots = tree.map(build);
+    for (const [id, cached] of this.nodeCache) if (!visible.has(id)) {
+      cached.el.remove();
+      this.nodeCache.delete(id);
+    }
+    let previous = svg;
+    for (const el of elements.values()) {
+      if (previous.nextElementSibling !== el) previous.after(el);
+      previous = el;
+    }
+    roots.forEach((root) => elements.get(root.id).addClass("is-root"));
+    const sizes = /* @__PURE__ */ new Map();
+    const multiline = [];
+    for (const [id, el] of elements) {
+      sizes.set(id, { w: el.offsetWidth || 150, h: el.offsetHeight || 42 });
+      const title = el.querySelector(".qlm-node-title");
+      multiline.push({ title, value: title.offsetHeight > parseFloat(world.win.getComputedStyle(title).lineHeight) * 1.5 });
+    }
+    const layout = layoutTree(roots, sizes, state.positions, state.foldOffsets);
+    multiline.forEach(({ title, value }) => title.toggleClass("is-multiline", value));
+    for (const n of layout.nodes) setPosition(elements.get(n.id), n.x, n.y);
+    for (const edge of layout.edges) {
+      const [a, b, c, d] = edge.points;
+      svg.createSvg("path", { attr: { class: edge.stem ? "qlm-edge-stem" + (edge.color ? " qlm-edge-outgoing" : "") : "", d: edgePath(a, b, c, d, edge.stem ? "straight" : state.lineShape), "data-from": edge.from, "data-to": edge.to, ...edge.color ? { "data-color": edge.color } : {}, "data-points": edge.points.join(",") } });
+    }
+    const size = layout.size;
+    svg.setAttribute("width", String(size.w));
+    svg.setAttribute("height", String(size.h));
+    world.setCssStyles({ width: size.w + "px", height: size.h + "px" });
+  }
+};
+
 // src/help.ts
 var helpSections = [
   {
@@ -358,7 +1045,7 @@ var helpSections = [
     "items": [
       "\u6309\u4F4F\u7A7A\u683C\u5E76\u62D6\u52A8\u9F20\u6807\uFF0C\u53EF\u4EE5\u79FB\u52A8\u6574\u4E2A\u753B\u5E03\u3002Mac \u89E6\u6478\u677F\u53CC\u6307\u6ED1\u52A8\u4E5F\u80FD\u79FB\u52A8\u753B\u5E03\uFF1B\u6309\u4F4F \u2318 \u6EDA\u52A8\u53EF\u7F29\u653E\uFF0C\u4E5F\u53EF\u4EE5\u4F7F\u7528\u53F3\u4E0B\u89D2\u7684 \u2212 / + \u6309\u94AE\u3002",
       "\u4E0D\u6309\u7A7A\u683C\uFF0C\u5728\u7A7A\u767D\u5904\u62D6\u51FA\u4E00\u4E2A\u6846\uFF0C\u53EF\u4EE5\u9009\u4E2D\u591A\u4E2A\u8282\u70B9\u3002\u6309\u4F4F Shift \u6846\u9009\u53EF\u8FFD\u52A0\uFF1BShift+\u5355\u51FB\u53EF\u589E\u52A0\u6216\u53D6\u6D88\u4E00\u4E2A\u8282\u70B9\u3002\u5355\u51FB\u7A7A\u767D\u5904\u6E05\u7A7A\u9009\u62E9\u3002",
-      "\u9009\u4E2D\u591A\u4E2A\u8282\u70B9\u540E\uFF0C\u53EF\u5728\u53F3\u952E\u83DC\u5355\u6216\u6279\u91CF\u5DE5\u5177\u6761\u7684\u201C\u5F85\u529E\u201D\u83DC\u5355\u4E2D\u4E00\u8D77\u8F6C\u4E3A\u5F85\u529E\u3001\u8BBE\u4E3A\u5B8C\u6210\u3001\u8BBE\u4E3A\u672A\u5B8C\u6210\u6216\u53D6\u6D88\u5F85\u529E\uFF0C\u4E5F\u53EF\u4EE5\u6279\u91CF\u6DFB\u52A0\u989C\u8272\u6807\u8BB0\u6216\u5220\u9664\u3002\u5B8C\u6210\u6C47\u603B\u5F85\u529E\u65F6\u4F1A\u540C\u6B65\u5176\u5B50\u5F85\u529E\uFF1B\u53D6\u6D88\u5F85\u529E\u53EA\u53D6\u6D88\u9009\u4E2D\u8282\u70B9\u7684\u5F85\u529E\u8EAB\u4EFD\uFF0C\u4E0D\u5220\u9664\u6587\u5B57\u6216\u66F4\u6539\u672A\u9009\u4E2D\u7684\u5B50\u8282\u70B9\u3002\u5220\u9664\u8282\u70B9\u4F1A\u8FDE\u540C\u5B83\u7684\u5B50\u8282\u70B9\u4E00\u8D77\u5220\u9664\uFF1B\u63D2\u4EF6\u4F1A\u4FDD\u7559\u81F3\u5C11\u4E00\u4E2A\u4E2D\u5FC3\u8282\u70B9\u3002",
+      "\u9009\u4E2D\u591A\u4E2A\u8282\u70B9\u540E\uFF0C\u53EF\u5728\u53F3\u952E\u83DC\u5355\u6216\u6279\u91CF\u5DE5\u5177\u6761\u7684\u201C\u5F85\u529E\u201D\u83DC\u5355\u4E2D\u4E00\u8D77\u8F6C\u4E3A\u5F85\u529E\u3001\u8BBE\u4E3A\u5B8C\u6210\u3001\u8BBE\u4E3A\u672A\u5B8C\u6210\u6216\u53D6\u6D88\u5F85\u529E\uFF0C\u4E5F\u53EF\u4EE5\u6279\u91CF\u6DFB\u52A0\u989C\u8272\u6807\u8BB0\u6216\u5220\u9664\u3002\u5B8C\u6210\u6C47\u603B\u5F85\u529E\u65F6\u4F1A\u540C\u6B65\u5176\u5B50\u5F85\u529E\uFF1B\u53D6\u6D88\u5F85\u529E\u53EA\u53D6\u6D88\u9009\u4E2D\u8282\u70B9\u7684\u5F85\u529E\u8EAB\u4EFD\uFF0C\u4E0D\u5220\u9664\u6587\u5B57\u6216\u66F4\u6539\u672A\u9009\u4E2D\u7684\u5B50\u8282\u70B9\u3002\u5220\u9664\u8282\u70B9\u4F1A\u8FDE\u540C\u5B83\u7684\u5B50\u8282\u70B9\u4E00\u8D77\u5220\u9664\u3002\u5982\u679C\u5206\u652F\u5305\u542B\u5DF2\u9690\u85CF\u7684\u5B50\u8282\u70B9\uFF0C\u4F1A\u5148\u63D0\u793A\u6570\u91CF\u3002\u63D2\u4EF6\u4F1A\u4FDD\u7559\u81F3\u5C11\u4E00\u4E2A\u4E2D\u5FC3\u8282\u70B9\u3002",
       "\u8BEF\u5220\u6216\u8BEF\u6539\u53EF\u6309 \u2318Z \u64A4\u9500\uFF0C\u2318Shift+Z \u91CD\u505A\u3002\u624B\u52A8\u6446\u653E\u4F4D\u7F6E\u548C\u8C03\u6574\u5BBD\u5EA6\u4E0D\u5C5E\u4E8E\u540C\u4E00\u5957\u5185\u5BB9\u64A4\u9500\u8BB0\u5F55\u3002",
       "\u627E\u4E0D\u5230\u5185\u5BB9\u65F6\uFF0C\u70B9\u51FB\u53F3\u4E0B\u89D2\u7684\u9002\u5E94\u753B\u5E03\u6309\u94AE\uFF08\u663E\u793A\u7F29\u653E\u767E\u5206\u6BD4\uFF09\uFF0C\u6216\u53CC\u51FB\u7A7A\u767D\u5904\uFF0C\u663E\u793A\u6574\u5F20\u56FE\uFF1B\u201C\u5C45\u4E2D\u201D\u7528\u4E8E\u91CD\u65B0\u5BF9\u51C6\u5185\u5BB9\u3002"
     ]
@@ -393,6 +1080,7 @@ var helpSections = [
   {
     "title": "\u989C\u8272\u6807\u8BB0\u3001\u5F85\u529E\u7B5B\u9009\u3001\u4E13\u6CE8\u548C\u89C6\u56FE\u8FD4\u56DE",
     "items": [
+      "\u6298\u53E0\u6216\u7B5B\u9009\u540E\uFF0C\u9690\u85CF\u8282\u70B9\u4F1A\u9000\u51FA\u9009\u533A\u3002\u65B0\u589E\u5B50\u8282\u70B9\u6216\u540C\u7EA7\u8282\u70B9\u65F6\u4F1A\u6E05\u9664\u7B5B\u9009\uFF0C\u70B9\u201C\u2190 \u8FD4\u56DE\u201D\u53EF\u56DE\u5230\u4E4B\u524D\u7684\u89C6\u56FE\u3002",
       "\u9009\u4E2D\u8282\u70B9\u540E\uFF0C\u70B9\u51FB\u9876\u90E8\u7684\u7EA2\u3001\u9EC4\u3001\u7EFF\u3001\u84DD\u5706\u70B9\u6DFB\u52A0\u6807\u8BB0\uFF1B\u540C\u4E00\u8282\u70B9\u53EA\u80FD\u6709\u4E00\u79CD\u6807\u8BB0\uFF0C\u518D\u70B9\u540C\u8272\u53EF\u53D6\u6D88\u3002\u989C\u8272\u542B\u4E49\u7531\u4F60\u51B3\u5B9A\uFF0C\u4E0D\u5F71\u54CD\u5C42\u7EA7\u914D\u8272\u3002\u65E7\u7248\u201C\u91CD\u70B9\u201D\u663E\u793A\u4E3A\u7EA2\u8272\u6807\u8BB0\uFF0C\u201C\u6B21\u8981\u201D\u663E\u793A\u4E3A\u84DD\u8272\u6807\u8BB0\u3002\u9876\u90E8\u53EF\u7B5B\u9009\u201C\u5168\u90E8\u72B6\u6001\u3001\u672A\u5B8C\u6210\u3001\u5DF2\u5B8C\u6210\u201D\uFF0C\u4E5F\u53EF\u53E0\u52A0\u989C\u8272\u7B5B\u9009\u3002\u7B5B\u9009\u4FDD\u7559\u7236\u7EA7\u8DEF\u5F84\uFF1B\u7236\u7EA7\u7684\u8FDB\u5EA6\u4ECD\u6309\u5168\u90E8\u5B50\u4EFB\u52A1\u7EDF\u8BA1\u3002\u9009\u62E9\u201C\u5168\u90E8\u72B6\u6001\u201D\u548C\u201C\u6240\u6709\u6807\u8BB0\u201D\u5373\u53EF\u6E05\u9664\u7B5B\u9009\u3002",
       "\u201C\u4E13\u6CE8\u201D\u4F1A\u6DE1\u5316\u5176\u4ED6\u5206\u652F\uFF0C\u4ECD\u4FDD\u7559\u5168\u56FE\u3002\u6CA1\u6709\u9009\u4E2D\u8282\u70B9\u65F6\uFF0C\u4E5F\u53EF\u4EE5\u76F4\u63A5\u5F00\u542F\uFF0C\u7CFB\u7EDF\u4F1A\u9009\u62E9\u753B\u9762\u4E2D\u592E\u9644\u8FD1\u7684\u8282\u70B9\uFF1B\u518D\u6B21\u70B9\u51FB\u9000\u51FA\u3002",
       "\u9876\u90E8\u641C\u7D22\u6846\u53EF\u67E5\u627E\u8282\u70B9\uFF0C\u201C\u5927\u7EB2\u201D\u53EF\u5207\u6362\u6210\u5217\u8868\u67E5\u770B\u3002\u641C\u7D22\u3001\u5207\u6362\u5927\u7EB2\u540E\u53EF\u4EE5\u70B9\u51FB\u201C\u2190 \u8FD4\u56DE\u201D\u6216\u6309 Option+\u2190 \u8FD4\u56DE\u4E4B\u524D\u7684\u89C6\u56FE\uFF1B\u91CD\u5F00\u6587\u4EF6\u4F1A\u8BB0\u4F4F\u539F\u6765\u7684\u7F29\u653E\u3001\u4F4D\u7F6E\u548C\u6298\u53E0\u72B6\u6001\u3002",
@@ -422,12 +1110,16 @@ var helpSections = [
     "title": "\u81EA\u52A8\u4FDD\u5B58\u3001\u5386\u53F2\u548C\u5206\u4EAB\u5B89\u88C5",
     "items": [
       "\u5185\u5BB9\u4FDD\u5B58\u5728\u672C\u5730 Markdown \u6587\u4EF6\u91CC\uFF0C\u4FEE\u6539\u540E\u81EA\u52A8\u4FDD\u5B58\u3002\u6BCF\u6B21\u6253\u5F00\u540E\u7684\u9996\u6B21\u7F16\u8F91\u524D\u4F1A\u7559\u4E00\u4EFD\u5386\u53F2\u5FEB\u7167\uFF1B\u4E5F\u53EF\u4EE5\u4ECE\u201C\u22EF\u201D\u2192\u201C\u4FDD\u5B58\u5386\u53F2\u5FEB\u7167\u201D\u624B\u52A8\u7559\u6863\uFF0C\u518D\u4ECE\u201C\u67E5\u770B / \u6062\u590D\u5386\u53F2\u201D\u627E\u56DE\uFF0C\u6700\u591A\u4FDD\u7559 30 \u4EFD\u3002",
+      "\u63D2\u4EF6\u6536\u5230\u5220\u9664\u4E8B\u4EF6\u540E\uFF0C\u5DF2\u6709\u5FEB\u7167\u4F1A\u5355\u72EC\u7559\u5B58\u3002\u53EF\u5728\u201C\u8BBE\u7F6E \u2192 QL Mind Map \u2192 \u7BA1\u7406\u8BB0\u5F55\u201D\u4E2D\u9884\u89C8\u3001\u53E6\u5B58\u6216\u6C38\u4E45\u79FB\u9664\u3002\u53E6\u5B58\u5FEB\u7167\u4E0D\u4F1A\u8986\u76D6\u540C\u540D\u6587\u4EF6\u3002",
       "\u5982\u679C\u5176\u4ED6\u7A97\u53E3\u6216\u540C\u6B65\u7A0B\u5E8F\u540C\u65F6\u6539\u4E86\u6587\u4EF6\uFF0C\u63D2\u4EF6\u4F1A\u4FDD\u7559\u5916\u90E8\u7248\u672C\uFF0C\u5E76\u628A\u672C\u7A97\u53E3\u7684\u4FEE\u6539\u5199\u5230\u6062\u590D\u526F\u672C\u4E2D\uFF0C\u907F\u514D\u76F4\u63A5\u8986\u76D6\u3002",
       "\u624B\u52A8\u5B89\u88C5\u65F6\uFF0C\u5C06\u540C\u4E00\u53D1\u5E03\u7248\u672C\u7684 main.js\u3001manifest.json \u548C styles.css \u653E\u5230\u7B14\u8BB0\u5E93\u7684 .obsidian/plugins/ql-mindmap/ \u4E0B\uFF0C\u91CD\u542F Obsidian\uFF0C\u5728\u201C\u7B2C\u4E09\u65B9\u63D2\u4EF6\u201D\u4E2D\u542F\u7528 QL Mind Map\u3002\u5206\u4EAB\u63D2\u4EF6\u65F6\u8BF7\u52FF\u9644\u5E26\u542B\u6709\u4E2A\u4EBA\u8BBE\u7F6E\u548C\u5386\u53F2\u5FEB\u7167\u7684 data.json\u3002",
       "\u5F53\u524D\u9762\u5411\u684C\u9762\u7248 Obsidian\uFF1BMac \u5DF2\u9A8C\u8BC1\uFF0CWindows \u5C1A\u672A\u5B8C\u6210\u5B8C\u6574\u6D4B\u8BD5\u3002\u672C\u6587\u4E2D\u7684 \u2318 \u5728 Windows \u901A\u5E38\u5BF9\u5E94 Ctrl\uFF0COption \u5BF9\u5E94 Alt\u3002\u5FEB\u6377\u952E\u9700\u5728\u5BFC\u56FE\u5185\u4F7F\u7528\uFF1B\u5728\u641C\u7D22\u6846\u6216\u5907\u6CE8\u8F93\u5165\u6846\u4E2D\u4ECD\u6309\u8F93\u5165\u6846\u7684\u89C4\u5219\u64CD\u4F5C\u3002"
     ]
   }
 ];
+
+// src/relation-layer.ts
+var import_obsidian3 = require("obsidian");
 
 // src/relation-route.ts
 function relationRoute(a, b, offset = { x: 0, y: 0 }, fromPort = 0.5, toPort = 0.5) {
@@ -443,151 +1135,93 @@ function relationRoute(a, b, offset = { x: 0, y: 0 }, fromPort = 0.5, toPort = 0
   return { sx, sy, tx, ty, mx, my, d: `M ${sx} ${sy} L ${sx} ${startY} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${tx} ${endY} L ${tx} ${ty}`, arrow: `M ${tx - 4} ${ty + tn * 7} L ${tx} ${ty} L ${tx + 4} ${ty + tn * 7}` };
 }
 
-// src/collisions.ts
-function separateOverlaps(input, gap = 18) {
-  const boxes = input.map((b) => ({ ...b })), byId = new Map(boxes.map((b) => [b.id, b])), offsets = /* @__PURE__ */ new Map();
-  const below = (node2, ancestor) => {
-    let p = node2;
-    while (p) {
-      if (p.id === ancestor) return true;
-      p = p.parent ? byId.get(p.parent) : void 0;
+// src/relation-layer.ts
+function drawRelations(world, layer, labels, roots, relations, zoom, overrides, actions) {
+  const els = new Map(Array.from(world.querySelectorAll(".qlm-node")).map((el) => [el.dataset.nodeId, el]));
+  const representatives = /* @__PURE__ */ new Map();
+  const visit = (nodes, visible) => {
+    for (const n of nodes) {
+      const nearest = els.has(n.id) ? n.id : visible;
+      representatives.set(n.id, nearest);
+      visit(n.children, nearest);
     }
-    return false;
   };
-  for (let i = 0; i < boxes.length; i++) {
-    const box = boxes[i];
-    let delta = 0;
-    for (let pass = 0; pass <= i; pass++) {
-      let target = box.y;
-      for (let j = 0; j < i; j++) {
-        const other = boxes[j];
-        if (box.x < other.x + other.w + gap && box.x + box.w + gap > other.x && box.y < other.y + other.h + gap && box.y + box.h + gap > other.y) target = Math.max(target, other.y + other.h + gap);
-      }
-      if (target === box.y) break;
-      const shift = target - box.y;
-      delta += shift;
-      for (let j = i; j < boxes.length; j++) if (below(boxes[j], box.id)) boxes[j].y += shift;
+  visit(roots);
+  const representative = (id) => representatives.get(id);
+  const linksByNode = /* @__PURE__ */ new Map();
+  for (const r of relations) for (const id of /* @__PURE__ */ new Set([representative(r.from), representative(r.to)])) {
+    if (id) {
+      const list = linksByNode.get(id) || [];
+      list.push(r.id);
+      linksByNode.set(id, list);
     }
-    if (delta) offsets.set(box.id, delta);
   }
-  return offsets;
-}
-function previewAvoidance(input, moving, dx, dy) {
-  const boxes = input.map((b) => ({ ...b, parent: moving.has(b.id) && !moving.has(b.parent || "") ? null : b.parent, x: b.x + (moving.has(b.id) ? dx : 0), y: b.y + (moving.has(b.id) ? dy : 0) }));
-  boxes.sort((a, b) => Number(moving.has(b.id)) - Number(moving.has(a.id)));
-  const offsets = separateOverlaps(boxes), byId = new Map(boxes.map((b) => [b.id, b]));
-  return new Map(boxes.map((b) => {
-    if (moving.has(b.id)) return [b.id, { x: dx, y: dy }];
-    let y = 0, p = b;
-    while (p) {
-      y += offsets.get(p.id) || 0;
-      p = p.parent ? byId.get(p.parent) : void 0;
+  const ports = /* @__PURE__ */ new Map();
+  for (const [id, links] of linksByNode) ports.set(id, new Map(links.map((rid, i) => [rid, 0.3 + 0.4 * (i + 1) / (links.length + 1)])));
+  const boxes = /* @__PURE__ */ new Map();
+  const worldRect = world.getBoundingClientRect();
+  const box = (id) => {
+    let result = boxes.get(id);
+    if (!result) {
+      const el = els.get(id), rect = el.getBoundingClientRect(), override = overrides?.get(id);
+      result = { x: (rect.x - worldRect.x) / zoom + (override?.x || 0), y: (rect.y - worldRect.y) / zoom + (override?.y || 0), w: rect.width / zoom, h: rect.height / zoom };
+      boxes.set(id, result);
     }
-    return [b.id, { x: 0, y }];
-  }));
-}
-function settleAroundBranch(roots, input, anchorId, gap = 36) {
-  const boxes = new Map(input.map((b) => [b.id, b])), parents = /* @__PURE__ */ new Map(), path = /* @__PURE__ */ new Set();
-  const index = (n, parent) => {
-    if (parent) parents.set(n.id, parent);
-    const children = n.children.map((c) => index(c, n.id));
-    const contains = n.id === anchorId || children.some(Boolean);
-    if (contains) path.add(n.id);
-    return contains;
+    return result;
   };
-  roots.forEach((n) => index(n));
-  const groups = [], membership = /* @__PURE__ */ new Map();
-  const add = (n, whole) => {
-    const ids = [];
-    const collect = (x2) => {
-      if (boxes.has(x2.id)) ids.push(x2.id);
-      if (whole) x2.children.forEach(collect);
-    };
-    collect(n);
-    if (!ids.length) return;
-    ids.forEach((id) => membership.set(id, n.id));
-    const b = ids.map((id) => boxes.get(id));
-    const x = Math.min(...b.map((v) => v.x)), y = Math.min(...b.map((v) => v.y));
-    groups.push({ id: n.id, parent: null, x, y, w: Math.max(...b.map((v) => v.x + v.w)) - x, h: Math.max(...b.map((v) => v.y + v.h)) - y });
-  };
-  const partition = (n) => {
-    if (n.id === anchorId || !path.has(n.id)) add(n, true);
-    else {
-      add(n, false);
-      n.children.forEach(partition);
-    }
-  };
-  roots.forEach(partition);
-  groups.sort((a, b) => Number(b.id === anchorId) - Number(a.id === anchorId) || a.y - b.y);
-  const shifts = separateOverlaps(groups, gap), globalShift = (id) => shifts.get(membership.get(id) || "") || 0, result = /* @__PURE__ */ new Map();
-  for (const id of membership.keys()) {
-    const delta = globalShift(id) - globalShift(parents.get(id) || "");
-    if (delta) result.set(id, delta);
-  }
-  return result;
-}
-
-// src/lines.ts
-function rgb(value) {
-  const hex = value.match(/^#([0-9a-f]{6}|[0-9a-f]{3})$/i)?.[1];
-  if (hex) {
-    const h = hex.length === 3 ? [...hex].map((c) => c + c).join("") : hex;
-    return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
-  }
-  const normalized = value.startsWith("color(srgb") ? value.replace("color(srgb", "") : value.replace(/^rgba?\(/, "");
-  const numbers = normalized.match(/[\d.]+/g)?.slice(0, 3).map(Number);
-  return numbers?.length === 3 ? numbers.map((n) => Math.round(Math.max(0, Math.min(255, n * (value.startsWith("color(srgb") ? 255 : 1))))) : [255, 255, 255];
-}
-function contrast(a, b) {
-  const lum = (c) => c.map((x2) => {
-    const s = x2 / 255;
-    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-  }).reduce((s, x2, i) => s + x2 * [0.2126, 0.7152, 0.0722][i], 0);
-  const x = lum(a), y = lum(b);
-  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
-}
-function lineColor(background, mode = "auto", custom) {
-  if (mode === "custom" && custom && /^#[0-9a-f]{6}$/i.test(custom)) return custom;
-  const bg = rgb(background), black = [0, 0, 0], white = [255, 255, 255];
-  const end = contrast(bg, black) > contrast(bg, white) ? black : white;
-  let color = bg.map((n) => 255 - n);
-  if (mode !== "inverse" || contrast(bg, color) < 3) {
-    color = end;
-    for (let alpha = 0.5; alpha <= 1; alpha += 0.025) {
-      const candidate = bg.map((n, i) => Math.round(n + (end[i] - n) * alpha));
-      if (contrast(bg, candidate) >= 3) {
-        color = candidate;
-        break;
+  for (const id of linksByNode.keys()) if (els.has(id)) box(id);
+  const badges = /* @__PURE__ */ new Map();
+  for (const r of relations) {
+    const from = representative(r.from), to = representative(r.to);
+    if (!from || !to) continue;
+    const hidden = from !== r.from || to !== r.to;
+    if (hidden) {
+      for (const id of /* @__PURE__ */ new Set([...from !== r.from ? [from] : [], ...to !== r.to ? [to] : []])) {
+        const list = badges.get(id) || [];
+        list.push(r);
+        badges.set(id, list);
       }
     }
+    if (from === to) continue;
+    const port = (id) => ports.get(id)?.get(r.id) || 0.5;
+    const route = relationRoute(box(from), box(to), r.offset, port(from), port(to));
+    const { d, mx, my } = route;
+    const path = layer.createSvg("path", { attr: { d, class: "qlm-relation-path", "data-relation-id": r.id } });
+    path.addEventListener("pointerdown", (e) => e.stopPropagation());
+    path.addEventListener("click", (e) => {
+      e.stopPropagation();
+      actions.edit(r);
+    });
+    layer.createSvg("path", { attr: { d: route.arrow, class: "qlm-relation-arrow", "data-relation-id": r.id } });
+    path.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const menu = new import_obsidian3.Menu();
+      menu.addItem((item) => item.setTitle(r.label ? "\u7F16\u8F91\u6807\u7B7E" : "\u6DFB\u52A0\u6807\u7B7E").onClick(() => actions.edit(r)));
+      menu.showAtMouseEvent(e);
+    });
+    path.createSvg("title").textContent = r.label || "\u70B9\u51FB\u6DFB\u52A0\u6807\u7B7E";
+    const handle = button(labels, "", () => actions.select(r.id), "\u70B9\u51FB\u9009\u4E2D\uFF0CDelete \u5220\u9664\u5173\u7CFB\u7EBF\uFF1B\u62D6\u52A8\u8C03\u6574\uFF1B\u53CC\u51FB\u6062\u590D\u9ED8\u8BA4", "qlm-relation-handle");
+    setPosition(handle, mx, my);
+    handle.dataset.relationId = r.id;
+    handle.addEventListener("pointerdown", (e) => actions.drag(r, e));
+    handle.addEventListener("dblclick", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      actions.reset(r);
+    });
+    if (r.label) {
+      const label = button(labels, r.label + (hidden ? " \xB7 \u5C55\u5F00" : ""), () => hidden ? actions.reveal(r) : actions.edit(r), "\u5173\u7CFB\uFF1A" + r.label, "qlm-relation-label");
+      setPosition(label, mx, my - 22);
+      label.addEventListener("pointerdown", (e) => e.stopPropagation());
+    }
   }
-  return "#" + color.map((n) => n.toString(16).padStart(2, "0")).join("");
-}
-function edgePath(a, b, c, d, shape = "curve") {
-  if (shape === "straight") return `M ${a} ${b} L ${c} ${d}`;
-  if (shape === "elbow") {
-    const mid = (a + c) / 2;
-    return `M ${a} ${b} H ${mid} V ${d} H ${c}`;
+  for (const [id, items] of badges) {
+    const b = box(id);
+    const badge = button(labels, `\u2197 ${items.length}`, () => actions.reveal(items[0]), "\u5C55\u5F00\u9690\u85CF\u8282\u70B9\u7684\u5173\u7CFB", "qlm-relation-badge");
+    setPosition(badge, b.x + b.w, b.y - 18);
+    badge.addEventListener("pointerdown", (e) => e.stopPropagation());
   }
-  return `M ${a} ${b} C ${a + (c - a) / 2} ${b}, ${c - (c - a) / 2} ${d}, ${c} ${d}`;
-}
-
-// src/palettes.ts
-var palettes = {
-  theme: { name: "\u8DDF\u968F\u4E3B\u9898", colors: [] },
-  meadow: { name: "\u6797\u95F4", colors: ["#478568", "#5687a6", "#b88a47", "#9372a6", "#ac6666"] },
-  ocean: { name: "\u6D77\u5CB8", colors: ["#347eac", "#458f92", "#6676ad", "#429575", "#937fa8"] },
-  sunset: { name: "\u65E5\u843D", colors: ["#c47546", "#bf657d", "#a18145", "#9271a6", "#65888c"] },
-  candy: { name: "\u7F24\u7EB7", colors: ["#bd6080", "#648ac4", "#7e9e50", "#b58b3e", "#9670b5"] },
-  graphite: { name: "\u77F3\u58A8", colors: ["#717985", "#8a7e73", "#6f8682", "#80788d"] }
-};
-function readableColor(color, background) {
-  const original = rgb(color), bg = rgb(background), end = contrast(bg, [0, 0, 0]) > contrast(bg, [255, 255, 255]) ? 0 : 255;
-  for (let step = 0; step <= 20; step++) {
-    const c = original.map((n) => Math.round(n + (end - n) * step / 20));
-    if (contrast(c, bg) >= 3) return "#" + c.map((n) => n.toString(16).padStart(2, "0")).join("");
-  }
-  return end ? "#ffffff" : "#000000";
 }
 
 // src/viewport.ts
@@ -625,22 +1259,116 @@ function taskProgress(doc) {
   return result;
 }
 function applyTaskAction(doc, ids, action) {
+  const converted = [];
   const visit = (n, inherited = false) => {
     const selected = ids.has(n.id);
     const completion = action === "done" || action === "open";
     const apply = selected || completion && inherited;
     if (apply) {
-      if (action === "convert" && n.task === void 0) n.task = false;
-      else if (action === "remove") delete n.task;
+      if (action === "convert" && n.task === void 0) {
+        n.task = false;
+        if (n.children.length) converted.push(n);
+      } else if (action === "remove") delete n.task;
       else if (completion && n.task !== void 0) n.task = action === "done";
     }
     n.children.forEach((c) => visit(c, completion && (inherited || selected && n.task !== void 0)));
   };
   doc.roots.forEach((n) => visit(n));
+  if (converted.length) {
+    const progress = taskProgress(doc);
+    for (const n of converted) {
+      const p = progress.get(n.id);
+      n.task = p.done === p.total;
+    }
+  }
+}
+function syncChangedSummaries(doc, before) {
+  const after = taskProgress(doc);
+  const visit = (n) => {
+    if (n.task !== void 0 && n.children.some((c) => after.get(c.id)?.total)) {
+      const p = after.get(n.id), prev = before.get(n.id);
+      if (!prev || p.done !== prev.done || p.total !== prev.total) n.task = p.done === p.total;
+    }
+    n.children.forEach(visit);
+  };
+  doc.roots.forEach(visit);
+  return after;
 }
 
-// src/main.ts
-var import_obsidian = require("obsidian");
+// src/mind-map-view.ts
+var import_obsidian4 = require("obsidian");
+
+// src/edit-session.ts
+function recoveryText(doc, latest, draft) {
+  if (!draft) return latest;
+  const node2 = locate(doc, draft.id)?.node;
+  if (!node2) return latest;
+  node2.text = draft.text;
+  return serialize(doc);
+}
+var EditSession = class {
+  undoStack = [];
+  redoStack = [];
+  document;
+  nodes = /* @__PURE__ */ new Map();
+  parents = /* @__PURE__ */ new Map();
+  progress;
+  constructor(text = "") {
+    this.document = parse(text);
+    this.progress = taskProgress(this.document);
+    this.reindex();
+  }
+  get doc() {
+    return this.document;
+  }
+  // IDs survive reloads and undo. Only the original object is a valid target
+  // for a delayed action. A note editor must also preserve concurrent inserts.
+  isCurrent(node2, detail) {
+    return this.nodes.get(node2.id) === node2 && (!detail || node2.detail.length === detail.length && detail.every((line, i) => line === node2.detail[i]));
+  }
+  reindex() {
+    this.nodes.clear();
+    this.parents.clear();
+    const index = (nodes, parent) => {
+      for (const node2 of nodes) {
+        this.nodes.set(node2.id, node2);
+        this.parents.set(node2.id, parent);
+        index(node2.children, node2.id);
+      }
+    };
+    index(this.doc.roots, null);
+  }
+  // Only call from change() when restoring a snapshot, or from undo/redo.
+  replace(text) {
+    this.document = parse(text);
+    this.progress = taskProgress(this.document);
+    this.reindex();
+  }
+  change(action) {
+    const prior = this.doc;
+    const before = serialize(prior);
+    action();
+    if (prior === this.doc) {
+      this.progress = syncChangedSummaries(this.doc, this.progress);
+      this.reindex();
+    }
+    const after = serialize(this.doc);
+    if (after === before) return;
+    this.undoStack.push(before);
+    if (this.undoStack.length > 100) this.undoStack.shift();
+    this.redoStack.length = 0;
+    return after;
+  }
+  step(redo) {
+    const from = redo ? this.redoStack : this.undoStack;
+    const to = redo ? this.undoStack : this.redoStack;
+    const text = from.pop();
+    if (text === void 0) return;
+    to.push(serialize(this.doc));
+    this.replace(text);
+    return text;
+  }
+};
 
 // src/selection.ts
 function intersects(a, b) {
@@ -656,6 +1384,21 @@ function deleteSelection(doc, selected) {
   });
   doc.roots = prune(doc.roots);
   return protectedRoot;
+}
+function visibleSelection(primary, selection, visible) {
+  const ids = new Set([...selection].filter((id) => visible.has(id)));
+  return { ids, primary: visible.has(primary) ? primary : ids.values().next().value || "" };
+}
+function hiddenDeletions(doc, selected, visible) {
+  const keep = doc.roots.every((n) => selected.has(n.id)) ? doc.roots[0]?.id : void 0;
+  let count = 0;
+  function visit(n, deleting) {
+    const remove = deleting || n.id !== keep && selected.has(n.id);
+    if (remove && !visible.has(n.id)) count++;
+    for (const child of n.children) visit(child, remove);
+  }
+  for (const root of doc.roots) visit(root, false);
+  return count;
 }
 
 // src/drag.ts
@@ -682,444 +1425,13 @@ function resolveFreeDrop(x, y, boxes, excluded, padding = 12, retained) {
   return hit ? { id: hit.id, position: "child" } : null;
 }
 
-// src/main.ts
+// src/mind-map-view.ts
 var VIEW = "ql-mindmap-view";
-var DEFAULTS = { theme: "auto", folder: "QL-MindMaps", autoOpen: true, files: {}, history: {} };
-function button(parent, label, action, title = label, cls = "") {
-  const el = parent.createEl("button", { text: label, cls, attr: { "aria-label": title, title } });
-  el.addEventListener("click", () => {
-    Promise.resolve(action()).catch(reportError);
-  });
-  return el;
-}
-function reportError(error) {
-  console.error("[QL Mind Map]", error);
-  new import_obsidian.Notice("QL Mind Map\uFF1A" + (error instanceof Error ? error.message : String(error)), 8e3);
-}
-function setPosition(el, x, y) {
-  el.setCssStyles({ left: x + "px", top: y + "px" });
-}
-var EditModal = class extends import_obsidian.Modal {
-  constructor(app, heading, value, multiline, done) {
-    super(app);
-    this.heading = heading;
-    this.value = value;
-    this.multiline = multiline;
-    this.done = done;
-  }
-  onOpen() {
-    this.titleEl.setText(this.heading);
-    this.contentEl.addClass("qlm-modal");
-    const input = this.multiline ? this.contentEl.createEl("textarea", { cls: "qlm-edit-detail" }) : this.contentEl.createEl("input", { type: "text" });
-    input.value = this.value;
-    input.setAttr("aria-label", this.heading);
-    if (this.multiline) this.contentEl.createEl("p", { text: "\u652F\u6301 Markdown\u3001[[\u7B14\u8BB0\u94FE\u63A5]] \u548C ![[\u672C\u5730\u56FE\u7247]]\u3002\u2318 Enter \u4FDD\u5B58\u3002", cls: "qlm-muted" });
-    const actions = this.contentEl.createDiv("qlm-modal-actions");
-    const save = () => {
-      const value = input.value;
-      this.close();
-      Promise.resolve(this.done(value)).catch(reportError);
-    };
-    button(actions, "\u53D6\u6D88", () => this.close());
-    button(actions, "\u4FDD\u5B58", save, "\u4FDD\u5B58", "mod-cta");
-    input.addEventListener("keydown", (event) => {
-      const e = event;
-      if (e.key === "Enter" && (!this.multiline || e.metaKey || e.ctrlKey) && !e.isComposing) {
-        e.preventDefault();
-        save();
-      }
-    });
-    input.focus();
-    if (!this.multiline) input.select();
-  }
-};
-var ImagePreview = class extends import_obsidian.Modal {
-  constructor(app, file) {
-    super(app);
-    this.file = file;
-  }
-  onOpen() {
-    this.modalEl.addClass("qlm-image-modal");
-    this.titleEl.setText(this.file.basename);
-    const controls = this.contentEl.createDiv("qlm-preview-controls");
-    const frame = this.contentEl.createDiv("qlm-preview-frame");
-    const img = frame.createEl("img", { attr: { src: this.app.vault.getResourcePath(this.file), alt: this.file.basename } });
-    button(controls, "\u9002\u5E94\u7A97\u53E3", () => frame.removeClass("is-actual"));
-    button(controls, "\u539F\u59CB\u5C3A\u5BF8", () => frame.addClass("is-actual"));
-    button(controls, "\u5173\u95ED", () => this.close());
-    img.addEventListener("dblclick", () => frame.toggleClass("is-actual", !frame.hasClass("is-actual")));
-  }
-};
-function appearance(el, plugin) {
-  el.addClass("qlm-appearance");
-  new import_obsidian.Setting(el).setName("\u753B\u5E03\u4E0E\u8282\u70B9").setHeading();
-  const update = async () => {
-    await plugin.persist();
-    for (const leaf of plugin.app.workspace.getLeavesOfType(VIEW)) {
-      if (leaf.view instanceof MindMapView) leaf.view.render();
-    }
-  };
-  const addSlider = (setting, key, min, max, step, fallback) => {
-    setting.addSlider((slider) => {
-      slider.setLimits(min, max, step).setValue(plugin.prefs[key] || fallback);
-      if (!(0, import_obsidian.requireApiVersion)("1.13.0")) {
-        const input = slider.sliderEl;
-        const value = setting.controlEl.createEl("output", { text: input.value });
-        input.addEventListener("input", () => {
-          value.value = input.value;
-        });
-      }
-      slider.onChange(async (value) => {
-        plugin.prefs[key] = value;
-        await update();
-      });
-    });
-  };
-  const schemes = el.createDiv("qlm-palettes");
-  for (const [id, scheme] of Object.entries(palettes)) {
-    const card = schemes.createEl("button", { cls: "qlm-palette-card", attr: { "aria-pressed": String((plugin.prefs.palette || "theme") === id) } });
-    card.createSpan({ text: scheme.name });
-    const dots = card.createSpan("qlm-palette-dots");
-    for (const color of scheme.colors) dots.createSpan().setCssStyles({ backgroundColor: color });
-    card.addEventListener("click", async () => {
-      plugin.prefs.palette = id;
-      await update();
-      el.empty();
-      appearance(el, plugin);
-    });
-  }
-  el.createEl("p", { cls: "setting-item-description", text: "\u914D\u8272\u6309\u5C42\u7EA7\u5E94\u7528\u4E8E\u6240\u6709\u5BFC\u56FE\uFF1A\u540C\u5C42\u8282\u70B9\u540C\u8272\uFF0C\u4E0D\u540C\u5C42\u7EA7\u4F9D\u6B21\u533A\u5206\u3002\u81EA\u5B9A\u4E49\u8282\u70B9\u989C\u8272\u3001\u8282\u70B9\u80CC\u666F\u53CA\u8FDE\u7EBF\u989C\u8272\u8BBE\u7F6E\u4F18\u5148\u3002" });
-  new import_obsidian.Setting(el).setName("\u753B\u5E03\u4E3B\u9898").setDesc("\u8DDF\u968F\u4E3B\u9898\u65F6\uFF0C\u80CC\u666F\u4E0E\u6587\u5B57\u4F1A\u968F Obsidian \u7684\u660E\u6697\u6A21\u5F0F\u548C\u4E3B\u9898\u81EA\u52A8\u53D8\u5316\u3002").addDropdown((d) => d.addOptions({ auto: "\u8DDF\u968F Obsidian \u4E3B\u9898", paper: "\u7EB8\u767D", warm: "\u6696\u7EB8", dark: "\u6DF1\u8272" }).setValue(plugin.prefs.theme).onChange(async (v) => {
-    plugin.prefs.theme = v;
-    await update();
-  }));
-  for (const [key, label, fallback] of [["background", "\u753B\u5E03\u80CC\u666F", "#ffffff"], ["surface", "\u8282\u70B9\u80CC\u666F", "#f5f5f6"], ["ink", "\u6587\u5B57\u989C\u8272", "#30343b"]]) {
-    new import_obsidian.Setting(el).setName(label).setDesc(plugin.prefs[key] ? "\u5DF2\u4F7F\u7528\u81EA\u5B9A\u4E49\u989C\u8272" : "\u4F7F\u7528\u6240\u9009\u4E3B\u9898\u7684\u989C\u8272").addColorPicker((c) => c.setValue(plugin.prefs[key] || fallback).onChange(async (v) => {
-      plugin.prefs[key] = v;
-      await update();
-    })).addButton((b) => b.setButtonText("\u6062\u590D\u4E3B\u9898").onClick(async () => {
-      delete plugin.prefs[key];
-      await update();
-      el.empty();
-      appearance(el, plugin);
-    }));
-  }
-  new import_obsidian.Setting(el).setName("\u677E\u624B\u540E\u5E73\u6ED1\u6574\u7406").setDesc("\u62D6\u52A8\u65F6\u5176\u4ED6\u8282\u70B9\u4FDD\u6301\u539F\u4F4D\uFF0C\u677E\u624B\u540E\u81EA\u52A8\u6574\u7406\u91CD\u53E0\u5E76\u8212\u5C55\u5206\u652F\u3002\u6B64\u5F00\u5173\u63A7\u5236\u6574\u7406\u52A8\u753B\u3002").addToggle((t) => t.setValue(plugin.prefs.smoothMotion !== false).onChange(async (value) => {
-    plugin.prefs.smoothMotion = value;
-    await update();
-  }));
-  new import_obsidian.Setting(el).setName("\u8282\u70B9\u5FEB\u6377\u5DE5\u5177\u6761").setDesc("\u5728\u9009\u4E2D\u8282\u70B9\u65C1\u663E\u793A\u5B50\u8282\u70B9\u3001\u5F85\u529E\u3001\u5907\u6CE8\u3001\u5173\u7CFB\u7EBF\u548C\u6837\u5F0F\uFF1B\u7F16\u8F91\u548C\u62D6\u52A8\u65F6\u9690\u85CF\u3002").addDropdown((d) => d.addOptions({ select: "\u9009\u4E2D\u65F6\u663E\u793A", repeat: "\u518D\u6B21\u70B9\u51FB\u8282\u70B9\u65F6\u663E\u793A", off: "\u5173\u95ED" }).setValue(plugin.prefs.nodeTools || "select").onChange(async (value) => {
-    plugin.prefs.nodeTools = value;
-    await update();
-  }));
-  new import_obsidian.Setting(el).setName("\u5F85\u529E\u8FDB\u5EA6\u6761").setDesc("\u663E\u793A\u6BCD\u8282\u70B9\u7684\u6C47\u603B\u8FDB\u5EA6\u6761\uFF1B\u5173\u95ED\u540E\u4ECD\u663E\u793A\u5B8C\u6210\u6570\u91CF\u3002").addToggle((t) => t.setValue(plugin.prefs.taskProgressBar !== false).onChange(async (value) => {
-    plugin.prefs.taskProgressBar = value;
-    await update();
-  }));
-  addSlider(new import_obsidian.Setting(el).setName("\u8282\u70B9\u5B57\u53F7"), "fontSize", 11, 24, 1, 13);
-  new import_obsidian.Setting(el).setName("\u8FDE\u63A5\u7EBF").setHeading();
-  new import_obsidian.Setting(el).setName("\u8FDE\u7EBF\u989C\u8272\u6A21\u5F0F").setDesc("\u81EA\u52A8\u53CD\u5DEE\u4F1A\u968F\u5B9E\u9645\u753B\u5E03\u80CC\u666F\u66F4\u65B0\uFF1B\u53CD\u8272\u5728\u7070\u8272\u80CC\u666F\u4E0A\u4F1A\u81EA\u52A8\u589E\u5F3A\u5BF9\u6BD4\u3002").addDropdown((d) => d.addOptions({ auto: "\u81EA\u52A8\u53CD\u5DEE\uFF08\u63A8\u8350\uFF09", inverse: "\u80CC\u666F\u53CD\u8272", custom: "\u81EA\u5B9A\u4E49\u989C\u8272" }).setValue(plugin.prefs.lineMode || "auto").onChange(async (value) => {
-    plugin.prefs.lineMode = value;
-    await update();
-  }));
-  new import_obsidian.Setting(el).setName("\u81EA\u5B9A\u4E49\u8FDE\u7EBF\u989C\u8272").setDesc("\u9009\u62E9\u989C\u8272\u540E\u5207\u6362\u4E3A\u81EA\u5B9A\u4E49\u6A21\u5F0F\u3002").addColorPicker((c) => c.setValue(plugin.prefs.lineColor || "#9aa8bd").onChange(async (value) => {
-    plugin.prefs.lineColor = value;
-    plugin.prefs.lineMode = "custom";
-    await update();
-  }));
-  addSlider(new import_obsidian.Setting(el).setName("\u8FDE\u7EBF\u7C97\u7EC6").setDesc("\u7F29\u653E\u753B\u5E03\u65F6\u4FDD\u6301\u5C4F\u5E55\u4E0A\u7684\u7EBF\u6761\u7C97\u7EC6\u3002"), "lineWidth", 1, 5, 0.5, 2);
-  new import_obsidian.Setting(el).setName("\u8FDE\u7EBF\u5F62\u72B6").addDropdown((d) => d.addOptions({ curve: "\u5E73\u6ED1\u66F2\u7EBF", straight: "\u76F4\u7EBF", elbow: "\u6298\u7EBF" }).setValue(plugin.prefs.lineShape || "curve").onChange(async (value) => {
-    plugin.prefs.lineShape = value;
-    await update();
-  }));
-  new import_obsidian.Setting(el).setName("\u7EBF\u578B").addDropdown((d) => d.addOptions({ solid: "\u5B9E\u7EBF", dash: "\u865A\u7EBF", dot: "\u70B9\u7EBF" }).setValue(plugin.prefs.linePattern || "solid").onChange(async (value) => {
-    plugin.prefs.linePattern = value;
-    await update();
-  }));
-  new import_obsidian.Setting(el).setName("\u91CD\u7F6E\u6837\u5F0F").addButton((b) => b.setButtonText("\u5168\u90E8\u8DDF\u968F\u4E3B\u9898").onClick(async () => {
-    plugin.prefs.theme = "auto";
-    delete plugin.prefs.palette;
-    delete plugin.prefs.background;
-    delete plugin.prefs.surface;
-    delete plugin.prefs.ink;
-    delete plugin.prefs.fontSize;
-    delete plugin.prefs.lineMode;
-    delete plugin.prefs.lineColor;
-    delete plugin.prefs.lineWidth;
-    delete plugin.prefs.lineShape;
-    delete plugin.prefs.linePattern;
-    await update();
-    el.empty();
-    appearance(el, plugin);
-  }));
-}
-var AppearanceModal = class extends import_obsidian.Modal {
-  constructor(app, plugin) {
-    super(app);
-    this.plugin = plugin;
-  }
-  onOpen() {
-    this.modalEl.addClass("qlm-appearance-modal");
-    this.titleEl.setText("\u5BFC\u56FE\u683C\u5F0F\u4E0E\u6837\u5F0F");
-    appearance(this.contentEl.createDiv(), this.plugin);
-    button(this.contentEl, "\u5173\u95ED", () => this.close());
-  }
-};
-var FolderPicker = class extends import_obsidian.FuzzySuggestModal {
-  constructor(app, chosen) {
-    super(app);
-    this.chosen = chosen;
-    this.setPlaceholder("\u641C\u7D22\u9ED8\u8BA4\u4FDD\u5B58\u6587\u4EF6\u5939\u2026");
-  }
-  getItems() {
-    return this.app.vault.getAllLoadedFiles().filter((f) => f instanceof import_obsidian.TFolder);
-  }
-  getItemText(folder) {
-    return folder.isRoot() ? "\u4ED3\u5E93\u6839\u76EE\u5F55" : folder.path;
-  }
-  onChooseItem(folder) {
-    this.chosen(folder.isRoot() ? "" : folder.path);
-  }
-};
-var FilePicker = class extends import_obsidian.FuzzySuggestModal {
-  constructor(app, filter, chosen) {
-    super(app);
-    this.filter = filter;
-    this.chosen = chosen;
-    this.setPlaceholder("\u641C\u7D22\u7B14\u8BB0\u6216\u9644\u4EF6\u2026");
-  }
-  getItems() {
-    return this.app.vault.getFiles().filter(this.filter);
-  }
-  getItemText(file) {
-    return file.path;
-  }
-  onChooseItem(file) {
-    Promise.resolve(this.chosen(file)).catch(reportError);
-  }
-};
-var MindMapPlugin = class extends import_obsidian.Plugin {
-  prefs = structuredClone(DEFAULTS);
-  settingsQueue = Promise.resolve();
-  opening = /* @__PURE__ */ new WeakSet();
-  sourceLeaves = /* @__PURE__ */ new WeakSet();
-  immersiveTimer;
-  immersive;
-  isImmersive(leaf) {
-    return this.immersive?.owner === leaf;
-  }
-  toggleImmersive(leaf) {
-    if (this.isImmersive(leaf)) {
-      this.exitImmersive();
-      return;
-    }
-    this.enterImmersive(leaf);
-  }
-  enterImmersive(leaf) {
-    if (this.isImmersive(leaf) || this.app.workspace.getActiveViewOfType(MindMapView)?.leaf !== leaf) return;
-    this.exitImmersive();
-    const { leftSplit, rightSplit } = this.app.workspace;
-    this.immersive = { owner: leaf, leftCollapsed: leftSplit.collapsed, rightCollapsed: rightSplit.collapsed };
-    leftSplit.collapse();
-    rightSplit.collapse();
-    this.refreshImmersiveButtons();
-  }
-  exitImmersive(owner) {
-    if (this.immersiveTimer !== void 0) {
-      window.clearTimeout(this.immersiveTimer);
-      this.immersiveTimer = void 0;
-    }
-    const state = this.immersive;
-    if (!state || owner && owner !== state.owner) return;
-    this.immersive = void 0;
-    const { leftSplit, rightSplit } = this.app.workspace;
-    state.leftCollapsed ? leftSplit.collapse() : leftSplit.expand();
-    state.rightCollapsed ? rightSplit.collapse() : rightSplit.expand();
-    this.refreshImmersiveButtons();
-  }
-  refreshImmersiveButtons() {
-    this.app.workspace.getLeavesOfType(VIEW).forEach((leaf) => {
-      if (!(leaf.view instanceof MindMapView)) return;
-      const el = leaf.view.contentEl.querySelector(".qlm-immersive-toggle");
-      const active = this.isImmersive(leaf);
-      if (el) {
-        el.setText(active ? "\u9000\u51FA\u5168\u5C4F" : "\u5168\u5C4F");
-        el.toggleClass("is-active", active);
-        el.setAttr("aria-pressed", String(active));
-        el.setAttr("aria-label", active ? "\u9000\u51FA\u6C89\u6D78\u6A21\u5F0F\uFF0C\u6062\u590D\u8FB9\u680F" : "\u6C89\u6D78\u6A21\u5F0F\uFF0C\u9690\u85CF\u5DE6\u53F3\u8FB9\u680F");
-      }
-    });
-  }
-  async onload() {
-    this.prefs = { ...structuredClone(DEFAULTS), ...await this.loadData() };
-    this.registerView(VIEW, (leaf) => new MindMapView(leaf, this));
-    this.registerObsidianProtocolHandler("ql-mindmap", async (params) => {
-      if (params.vault && params.vault !== this.app.vault.getName()) return;
-      const file = this.app.vault.getAbstractFileByPath(params.file || "");
-      if (!(file instanceof import_obsidian.TFile) || !isOwnMap(await this.app.vault.read(file))) return;
-      const view = await this.openMap(file);
-      if (params.node) view.focusNode(params.node);
-    });
-    this.addRibbonIcon("git-branch", "\u65B0\u5EFA\u5BFC\u56FE\uFF08QL Mind Map\uFF09", () => this.createMap().catch(reportError));
-    this.addCommand({ id: "new-map", name: "\u65B0\u5EFA\u601D\u7EF4\u5BFC\u56FE", callback: () => this.createMap().catch(reportError) });
-    this.addCommand({ id: "import-map", name: "\u4ECE\u5F53\u524D\u7B14\u8BB0 / 28 Notes \u5BFC\u5165\u526F\u672C", callback: () => {
-      const file = this.app.workspace.getActiveFile();
-      if (file?.extension === "md") this.importFile(file).catch(reportError);
-      else new FilePicker(this.app, (f) => f.extension === "md", (f) => this.importFile(f)).open();
-    } });
-    this.addCommand({ id: "choose-import", name: "\u9009\u62E9 Markdown \u7B14\u8BB0\u5BFC\u5165\u526F\u672C", callback: () => new FilePicker(this.app, (f) => f.extension === "md", (f) => this.importFile(f)).open() });
-    this.addCommand({ id: "open-map", name: "\u6253\u5F00\u5F53\u524D QL \u5BFC\u56FE", callback: async () => {
-      const file = this.app.workspace.getActiveFile();
-      if (!file) return;
-      if (isOwnMap(await this.app.vault.read(file))) await this.openMap(file);
-      else await this.importFile(file);
-    } });
-    this.addSettingTab(new MindMapSettings(this.app, this));
-    this.registerEvent(this.app.workspace.on("file-menu", (menu, file) => {
-      if (!(file instanceof import_obsidian.TFile) || file.extension !== "md") return;
-      menu.addItem((i) => i.setTitle("QL Mind Map\uFF1A\u5BFC\u5165\u526F\u672C").setIcon("git-branch").onClick(() => this.importFile(file).catch(reportError)));
-    }));
-    this.registerEvent(this.app.workspace.on("file-open", () => this.autoOpenMaps()));
-    let lastActive = this.app.workspace.getActiveViewOfType(MindMapView)?.leaf ?? null;
-    this.registerEvent(this.app.workspace.on("active-leaf-change", (leaf) => {
-      if (this.immersive && leaf !== this.immersive.owner) this.exitImmersive();
-      if (leaf && leaf !== lastActive) {
-        if (this.immersiveTimer !== void 0) window.clearTimeout(this.immersiveTimer);
-        this.immersiveTimer = window.setTimeout(() => {
-          this.immersiveTimer = void 0;
-          this.enterImmersive(leaf);
-        }, 0);
-      }
-      lastActive = leaf;
-      this.autoOpenMaps();
-    }));
-    this.app.workspace.onLayoutReady(() => {
-      this.autoOpenMaps();
-      const view = this.app.workspace.getActiveViewOfType(MindMapView);
-      if (view) this.enterImmersive(view.leaf);
-    });
-    this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
-      if (this.prefs.files[oldPath]) {
-        this.prefs.files[file.path] = this.prefs.files[oldPath];
-        delete this.prefs.files[oldPath];
-      }
-      if (this.prefs.history[oldPath]) {
-        this.prefs.history[file.path] = this.prefs.history[oldPath];
-        delete this.prefs.history[oldPath];
-      }
-      void this.persist();
-    }));
-  }
-  autoOpenMaps() {
-    for (const leaf of [...this.app.workspace.getLeavesOfType("markdown"), ...this.app.workspace.getLeavesOfType(VIEW)]) {
-      const file = leaf.view.file;
-      if (!file || this.opening.has(leaf)) continue;
-      this.opening.add(leaf);
-      this.app.vault.cachedRead(file).then(async (text) => {
-        if (leaf.view.file?.path !== file.path) return;
-        const type = leaf.view.getViewType();
-        if (type === VIEW && !isOwnMap(text)) {
-          this.exitImmersive(leaf);
-          await leaf.setViewState({ type: "markdown", state: { file: file.path } });
-        } else if (type === "markdown" && this.prefs.autoOpen && !this.sourceLeaves.has(leaf) && isOwnMap(text)) {
-          await leaf.setViewState({ type: VIEW, state: { file: file.path } });
-        }
-      }).catch(reportError).finally(() => this.opening.delete(leaf));
-    }
-  }
-  onunload() {
-    this.exitImmersive();
-    this.app.workspace.getLeavesOfType(VIEW).forEach((leaf) => {
-      const file = leaf.view.file;
-      if (file) void leaf.setViewState({ type: "markdown", state: { file: file.path } });
-    });
-  }
-  persist() {
-    this.settingsQueue = this.settingsQueue.catch(() => {
-    }).then(() => this.saveData(this.prefs));
-    return this.settingsQueue;
-  }
-  async ensureFolder(folder) {
-    if (!folder) return;
-    const parts = (0, import_obsidian.normalizePath)(folder).split("/");
-    let path = "";
-    for (const part of parts) {
-      path = path ? path + "/" + part : part;
-      if (!this.app.vault.getAbstractFileByPath(path)) await this.app.vault.createFolder(path);
-    }
-  }
-  uniquePath(folder, basename, extension = "md") {
-    const safe = basename.replace(/[\\/:*?"<>|#^\[\]]/g, "-").trim() || "\u672A\u547D\u540D\u5BFC\u56FE";
-    let path = (0, import_obsidian.normalizePath)(`${folder ? folder + "/" : ""}${safe}.${extension}`), i = 2;
-    while (this.app.vault.getAbstractFileByPath(path)) path = (0, import_obsidian.normalizePath)(`${folder ? folder + "/" : ""}${safe} ${i++}.${extension}`);
-    return path;
-  }
-  async createMap() {
-    await this.ensureFolder(this.prefs.folder);
-    const file = await this.app.vault.create(this.uniquePath(this.prefs.folder, "\u672A\u547D\u540D\u5BFC\u56FE"), template(""));
-    const view = await this.openMap(file);
-    view.edit();
-  }
-  async importFile(file) {
-    const original = await this.app.vault.read(file);
-    const doc = importMarkdown(original, file.basename);
-    const copy = await this.app.vault.create(this.uniquePath(file.parent?.path || "", file.basename + " - QL\u526F\u672C"), serialize(doc));
-    await this.openMap(copy);
-    new import_obsidian.Notice("\u5DF2\u521B\u5EFA QL \u5BFC\u56FE\u526F\u672C\uFF1A" + copy.basename);
-  }
-  async openMap(file, leaf) {
-    const target = leaf || this.app.workspace.getLeaf(false);
-    this.sourceLeaves.delete(target);
-    await target.setViewState({ type: VIEW, state: { file: file.path }, active: true });
-    if ((0, import_obsidian.requireApiVersion)("1.7.2")) {
-      await this.app.workspace.revealLeaf(target);
-    } else {
-      this.app.workspace.setActiveLeaf(target, { focus: true });
-    }
-    if (!(target.view instanceof MindMapView)) throw new Error("\u5BFC\u56FE\u89C6\u56FE\u672A\u80FD\u52A0\u8F7D\u3002");
-    this.enterImmersive(target);
-    target.view.contentEl.focus({ preventScroll: true });
-    return target.view;
-  }
-  async snapshot(path, text, label) {
-    const list = this.prefs.history[path] ||= [];
-    if (list.at(-1)?.text === text) return;
-    list.push({ time: Date.now(), text, label });
-    if (list.length > 30) list.splice(0, list.length - 30);
-    await this.persist();
-  }
-};
-var MindMapSettings = class extends import_obsidian.PluginSettingTab {
-  constructor(app, plugin) {
-    super(app, plugin);
-    this.plugin = plugin;
-  }
-  display() {
-    const { containerEl: el } = this;
-    el.empty();
-    el.createEl("p", { text: "\u7528\u601D\u7EF4\u5BFC\u56FE\u6574\u7406\u60F3\u6CD5\u3001\u89C4\u5212\u9879\u76EE\u4E0E\u5B89\u6392\u751F\u6D3B\u3002\u652F\u6301\u81EA\u7531\u62D6\u52A8\u3001\u5F85\u529E\u8FDB\u5EA6\u3001\u8DE8\u5206\u652F\u5173\u7CFB\u7EBF\uFF0C\u4EE5\u53CA\u5907\u6CE8\u3001\u56FE\u7247\u548C\u7B14\u8BB0\u53CC\u94FE\uFF1B\u63D0\u4F9B\u4E13\u6CE8\u89C6\u56FE\u4E0E\u591A\u79CD\u914D\u8272\u3002\u5185\u5BB9\u4FDD\u5B58\u5728\u672C\u5730 Markdown \u6587\u4EF6\u4E2D\uFF0C\u968F\u65F6\u53EF\u4EE5\u56DE\u5230\u7B14\u8BB0\u7EE7\u7EED\u7F16\u8F91\u3002" });
-    new import_obsidian.Setting(el).setName("\u6587\u4EF6\u4E0E\u6253\u5F00\u65B9\u5F0F").setHeading();
-    new import_obsidian.Setting(el).setName("\u9ED8\u8BA4\u4FDD\u5B58\u6587\u4EF6\u5939").setDesc("\u65B0\u5EFA\u8111\u56FE\u4FDD\u5B58\u5728\u6B64\u6587\u4EF6\u5939\u3002\u53EF\u9009\u62E9\u5DF2\u6709\u6587\u4EF6\u5939\uFF0C\u6216\u8F93\u5165\u65B0\u8DEF\u5F84\uFF1B\u7559\u7A7A\u4FDD\u5B58\u5230\u4ED3\u5E93\u6839\u76EE\u5F55\u3002").addText((t) => t.setPlaceholder("\u4F8B\u5982\uFF1A\u7B14\u8BB0/\u601D\u7EF4\u5BFC\u56FE").setValue(this.plugin.prefs.folder).onChange(async (value) => {
-      this.plugin.prefs.folder = value.trim().replace(/^\/+|\/+$/g, "");
-      await this.plugin.persist();
-    })).addButton((b) => b.setButtonText("\u9009\u62E9\u6587\u4EF6\u5939").onClick(() => new FolderPicker(this.app, async (path) => {
-      this.plugin.prefs.folder = path;
-      await this.plugin.persist();
-      this.display();
-    }).open()));
-    new import_obsidian.Setting(el).setName("\u81EA\u52A8\u6253\u5F00 QL \u5BFC\u56FE").setDesc("\u53EA\u8BC6\u522B ql-mindmap: true \u7684\u7B14\u8BB0\u3002").addToggle((t) => t.setValue(this.plugin.prefs.autoOpen).onChange(async (value) => {
-      this.plugin.prefs.autoOpen = value;
-      await this.plugin.persist();
-    }));
-    appearance(el.createDiv(), this.plugin);
-    el.createEl("p", { cls: "setting-item-description", text: "\u7B2C\u4E00\u6B21\u4F7F\u7528\uFF1F\u6253\u5F00\u5BFC\u56FE\u53F3\u4E0A\u89D2\u201C\u22EF \u2192 \u64CD\u4F5C\u8BF4\u660E\u201D\uFF0C\u53EF\u6309\u529F\u80FD\u67E5\u770B\u548C\u641C\u7D22\u3002\u5F53\u524D\u7248\u672C\uFF1A" + this.plugin.manifest.version });
-  }
-};
-var MindMapView = class extends import_obsidian.FileView {
+var MindMapView = class extends import_obsidian4.FileView {
   constructor(leaf, plugin) {
     super(leaf);
     this.plugin = plugin;
-    this.scope = new import_obsidian.Scope(this.app.scope);
+    this.scope = new import_obsidian4.Scope(this.app.scope);
     this.scope.register(["Ctrl", "Shift"], "Enter", (event) => {
       if (this.parentKey(event)) return false;
     });
@@ -1136,8 +1448,17 @@ var MindMapView = class extends import_obsidian.FileView {
     };
     for (const keys of combinations) this.scope.register(keys, null, handleKey);
   }
-  doc = parse("");
+  session = new EditSession();
+  get doc() {
+    return this.session.doc;
+  }
+  get progress() {
+    return this.session.progress;
+  }
+  unloading = false;
   selection = /* @__PURE__ */ new Set();
+  visibleIds = /* @__PURE__ */ new Set();
+  redrawAfterEdit = false;
   widths = {};
   cancelResize;
   freeLayout = false;
@@ -1153,22 +1474,10 @@ var MindMapView = class extends import_obsidian.FileView {
   query = "";
   zoom = 1;
   pan = { x: 0, y: 0 };
-  size = { w: 900, h: 600 };
-  loadedBase = "";
-  get base() {
-    return this.saver?.base ?? this.loadedBase;
-  }
-  set base(value) {
-    this.loadedBase = value;
-    if (this.saver) this.saver.base = value;
-  }
-  undoStack = [];
-  redoStack = [];
   quickToolsId = "";
   quickLastClick = "";
   viewHistory = [];
   viewSaveTimer;
-  progress = /* @__PURE__ */ new Map();
   relationSource = "";
   selectedRelation = "";
   relationPointer;
@@ -1189,10 +1498,9 @@ var MindMapView = class extends import_obsidian.FileView {
   world;
   status;
   crumb;
-  renderComponent = new import_obsidian.Component();
+  renderComponent = new import_obsidian4.Component();
   observer;
   recoveryPath = "";
-  clipboard = null;
   readonlyMode = false;
   cancelDrag;
   finishLayoutAnimation;
@@ -1271,18 +1579,9 @@ var MindMapView = class extends import_obsidian.FileView {
       for (const f of Array.from(e.dataTransfer.files)) if (f.type.startsWith("image/")) this.attachImage(f, selected).catch(reportError);
     });
     this.registerEvent(this.app.vault.on("modify", (file) => {
-      if (file !== this.file || this.pending || this.conflict || this.inlineEditor) return;
-      this.app.vault.read(file).then((text) => {
-        if (file !== this.file || this.pending || this.conflict || this.inlineEditor || text === this.base) return;
-        this.base = text;
-        this.readonlyMode = !isOwnMap(text);
-        this.doc = parse(text);
-        this.undoStack = [];
-        this.redoStack = [];
-        this.selected = locate(this.doc, this.selected)?.node.id || this.doc.roots[0]?.id || "";
-        this.render();
-        this.setStatus("\u5DF2\u540C\u6B65\u5916\u90E8\u4FEE\u6539");
-      }).catch(reportError);
+      if (this.unloading || file !== this.file || this.conflict) return;
+      this.externalDirty = true;
+      void this.syncExternal().catch(reportError);
     }));
     let lastWidth = 0, lastHeight = 0;
     this.observer = new ResizeObserver(() => {
@@ -1303,7 +1602,34 @@ var MindMapView = class extends import_obsidian.FileView {
     });
     this.observer.observe(this.canvas);
   }
+  externalDirty = false;
+  externalRead = 0;
+  async syncExternal() {
+    const file = this.file, session = this.saver;
+    if (this.unloading || !file || !session || !this.externalDirty || this.inlineEditor || this.conflict) return;
+    const token = ++this.externalRead;
+    await session.settled;
+    if (token !== this.externalRead || file !== this.file || session !== this.saver || this.conflict) return;
+    const text = await this.app.vault.read(file);
+    if (token !== this.externalRead || file !== this.file || session !== this.saver || this.conflict || this.inlineEditor) return;
+    if (this.pending) {
+      void this.syncExternal().catch(reportError);
+      return;
+    }
+    this.externalDirty = false;
+    if (text === session.base) return;
+    session.acceptExternal(text);
+    this.readonlyMode = !isOwnMap(text);
+    this.session = new EditSession(text);
+    this.selected = locate(this.doc, this.selected)?.node.id || this.doc.roots[0]?.id || "";
+    this.render();
+    this.setStatus("\u5DF2\u540C\u6B65\u5916\u90E8\u4FEE\u6539");
+  }
   async onLoadFile(file) {
+    this.unloading = false;
+    this.externalDirty = false;
+    this.externalRead++;
+    this.visibleIds.clear();
     this.viewHistory = [];
     this.relationSource = "";
     this.selectedRelation = "";
@@ -1317,22 +1643,27 @@ var MindMapView = class extends import_obsidian.FileView {
     this.selection.clear();
     await this.saveQueue;
     this.saver = void 0;
-    this.base = await this.app.vault.read(file);
-    this.doc = parse(this.base);
-    this.saver = new SaveCoordinator(this.base, {
-      snapshot: (base) => this.plugin.snapshot(file.path, base, "\u7F16\u8F91\u524D\u81EA\u52A8\u5FEB\u7167"),
+    const base = await this.app.vault.read(file);
+    this.session = new EditSession(base);
+    this.saver = new SaveCoordinator(base, {
+      isCurrentFile: () => this.app.vault.getAbstractFileByPath(file.path) === file,
+      snapshot: (base2) => this.plugin.snapshot(file.path, base2, "\u7F16\u8F91\u524D\u81EA\u52A8\u5FEB\u7167"),
       process: (update) => this.app.vault.process(file, update),
       status: (state) => {
         if (state === "saving") this.setStatus("\u6B63\u5728\u4FDD\u5B58\u2026");
-        else if (state === "saved") this.setStatus("\u5DF2\u4FDD\u5B58 \xB7 " + allNodes(this.doc).length + " \u4E2A\u8282\u70B9");
+        else if (state === "saved") this.setStatus(this.inlineEditor ? "\u6B63\u5728\u7F16\u8F91 \xB7 \u6807\u9898\u5C1A\u672A\u63D0\u4EA4" : "\u5DF2\u4FDD\u5B58 \xB7 " + allNodes(this.doc).length + " \u4E2A\u8282\u70B9");
       },
       recover: async (latest, error) => {
+        const draft = this.takeEditor();
+        const text = recoveryText(this.doc, latest, draft);
+        this.redrawAfterEdit = false;
+        if (draft) this.render();
         try {
-          const recovery = await this.app.vault.create(this.plugin.uniquePath(file.parent?.path || "", file.basename + " - \u6062\u590D " + Date.now()), latest);
+          const recovery = await this.app.vault.create(this.plugin.uniquePath(file.parent?.path || "", file.basename + " - \u6062\u590D " + Date.now()), text);
           this.recoveryPath = recovery.path;
           this.setStatus("\u4FDD\u5B58\u51B2\u7A81\uFF1A\u4F60\u7684\u4FEE\u6539\u5DF2\u4FDD\u7559\u5728\u6062\u590D\u526F\u672C");
           this.renderToolbar();
-          new import_obsidian.Notice("\u539F\u6587\u4EF6\u6709\u5916\u90E8\u4FEE\u6539\u3002\u5DF2\u4FDD\u7559\u4F60\u7684\u4FEE\u6539\u5230\uFF1A" + recovery.basename, 1e4);
+          new import_obsidian4.Notice("\u539F\u6587\u4EF6\u6709\u5916\u90E8\u4FEE\u6539\u3002\u5DF2\u4FDD\u7559\u4F60\u7684\u4FEE\u6539\u5230\uFF1A" + recovery.basename, 1e4);
         } catch (recoveryError) {
           reportError(recoveryError);
           this.setStatus("\u4FDD\u5B58\u5931\u8D25\uFF0C\u8BF7\u4ECE\u83DC\u5355\u5BFC\u51FA Markdown \u4FDD\u7559\u4FEE\u6539");
@@ -1340,9 +1671,7 @@ var MindMapView = class extends import_obsidian.FileView {
         console.warn("[QL Mind Map] save interrupted", error);
       }
     });
-    this.readonlyMode = !isOwnMap(this.base);
-    this.undoStack = [];
-    this.redoStack = [];
+    this.readonlyMode = !isOwnMap(base);
     this.recoveryPath = "";
     const prefs = this.plugin.prefs.files[file.path] || {};
     this.widths = { ...prefs.widths || {} };
@@ -1359,8 +1688,9 @@ var MindMapView = class extends import_obsidian.FileView {
     this.render();
     if (!prefs.viewport) this.fit();
   }
-  async onUnloadFile() {
-    this.clearViewTimer();
+  async endSession() {
+    this.unloading = true;
+    this.externalRead++;
     this.cancelRelation();
     this.cancelResize?.();
     this.cancelDrag?.();
@@ -1368,19 +1698,15 @@ var MindMapView = class extends import_obsidian.FileView {
     this.plugin.exitImmersive(this.leaf);
     this.finishEdit(true);
     this.releaseSpace();
+    this.clearViewTimer();
     await this.saveQueue;
+  }
+  async onUnloadFile() {
+    await this.endSession();
     await this.storeView();
   }
   async onClose() {
-    this.cancelRelation();
-    this.clearViewTimer();
-    this.cancelResize?.();
-    this.cancelDrag?.();
-    this.finishLayoutAnimation?.();
-    this.plugin.exitImmersive(this.leaf);
-    this.finishEdit(true);
-    this.releaseSpace();
-    await this.saveQueue;
+    await this.endSession();
     this.observer?.disconnect();
     this.renderComponent.unload();
   }
@@ -1564,7 +1890,7 @@ var MindMapView = class extends import_obsidian.FileView {
     });
   }
   nodeRelations(id) {
-    const modal = new import_obsidian.Modal(this.app);
+    const modal = new import_obsidian4.Modal(this.app);
     modal.titleEl.setText("\u8282\u70B9\u5173\u7CFB");
     const relations = (this.doc.relations || []).filter((r) => (r.from === id || r.to === id) && locate(this.doc, r.from) && locate(this.doc, r.to));
     if (!relations.length) modal.contentEl.createEl("p", { text: "\u6682\u65E0\u5173\u7CFB\u3002\u53F3\u952E\u8282\u70B9\uFF0C\u9009\u62E9\u201C\u6DFB\u52A0\u8DE8\u5206\u652F\u5173\u7CFB\u201D\u3002" });
@@ -1575,7 +1901,7 @@ var MindMapView = class extends import_obsidian.FileView {
     modal.open();
   }
   editRelation(r) {
-    const modal = new import_obsidian.Modal(this.app), file = this.file;
+    const modal = new import_obsidian4.Modal(this.app), original = r.label;
     modal.titleEl.setText(r.label ? "\u7F16\u8F91\u5173\u7CFB\u6807\u7B7E" : "\u6DFB\u52A0\u5173\u7CFB\u6807\u7B7E");
     modal.contentEl.addClass("qlm-modal");
     const label = modal.contentEl.createEl("input", { type: "text", attr: { "aria-label": "\u81EA\u5B9A\u4E49\u6807\u7B7E", placeholder: "\u8F93\u5165\u6807\u7B7E\uFF0C\u53EF\u7559\u7A7A" } });
@@ -1585,10 +1911,12 @@ var MindMapView = class extends import_obsidian.FileView {
       label.value = text;
     }));
     const update = (action) => {
-      if (this.file !== file) return;
-      const current = this.doc.relations?.find((x) => x.id === r.id);
-      if (!current) return;
-      this.change(() => action(current));
+      if (this.unloading || !this.doc.relations?.includes(r) || r.label !== original) {
+        new import_obsidian4.Notice("\u5173\u7CFB\u5DF2\u53D8\u5316\uFF0C\u672A\u4FDD\u5B58\u3002\u8BF7\u590D\u5236\u6807\u7B7E\u540E\u91CD\u65B0\u6253\u5F00\u3002");
+        return;
+      }
+      if (!this.editable()) return;
+      this.change(() => action(r));
       modal.close();
     };
     button(presets, "\u81EA\u5B9A\u4E49", () => {
@@ -1605,7 +1933,7 @@ var MindMapView = class extends import_obsidian.FileView {
       [current.from, current.to] = [current.to, current.from];
     }));
     button(modal.contentEl, "\u5C55\u5F00\u5E76\u5B9A\u4F4D\u76EE\u6807", () => {
-      if (this.file === file) this.revealRelation(r);
+      if (!this.unloading && this.doc.relations?.includes(r)) this.revealRelation(r);
       modal.close();
     });
     button(modal.contentEl, "\u5220\u9664\u5173\u7CFB\u7EBF\uFF08\u4FDD\u7559\u8282\u70B9\uFF09", () => update(() => {
@@ -1720,134 +2048,71 @@ var MindMapView = class extends import_obsidian.FileView {
     }
     this.relationLayer.replaceChildren();
     this.relationLabels.empty();
-    const els = new Map(Array.from(this.world.querySelectorAll(".qlm-node")).map((el) => [el.dataset.nodeId, el]));
-    const representatives = /* @__PURE__ */ new Map();
-    const visit = (nodes, visible) => {
-      for (const n of nodes) {
-        const nearest = els.has(n.id) ? n.id : visible;
-        representatives.set(n.id, nearest);
-        visit(n.children, nearest);
-      }
-    };
-    visit(this.doc.roots);
-    const representative = (id) => representatives.get(id);
-    const linksByNode = /* @__PURE__ */ new Map();
-    for (const r of relations) for (const id of /* @__PURE__ */ new Set([representative(r.from), representative(r.to)])) {
-      if (id) {
-        const list = linksByNode.get(id) || [];
-        list.push(r.id);
-        linksByNode.set(id, list);
-      }
-    }
-    const ports = /* @__PURE__ */ new Map();
-    for (const [id, links] of linksByNode) ports.set(id, new Map(links.map((rid, i) => [rid, 0.3 + 0.4 * (i + 1) / (links.length + 1)])));
-    const boxes = /* @__PURE__ */ new Map();
-    const worldRect = this.world.getBoundingClientRect();
-    const box = (id) => {
-      let result = boxes.get(id);
-      if (!result) {
-        const el = els.get(id), rect = el.getBoundingClientRect(), override = overrides?.get(id);
-        result = { x: (rect.x - worldRect.x) / this.zoom + (override?.x || 0), y: (rect.y - worldRect.y) / this.zoom + (override?.y || 0), w: rect.width / this.zoom, h: rect.height / this.zoom };
-        boxes.set(id, result);
-      }
-      return result;
-    };
-    for (const id of linksByNode.keys()) if (els.has(id)) box(id);
-    const badges = /* @__PURE__ */ new Map();
-    for (const r of relations) {
-      const from = representative(r.from), to = representative(r.to);
-      if (!from || !to) continue;
-      const hidden = from !== r.from || to !== r.to;
-      if (hidden) {
-        for (const id of /* @__PURE__ */ new Set([...from !== r.from ? [from] : [], ...to !== r.to ? [to] : []])) {
-          const list = badges.get(id) || [];
-          list.push(r);
-          badges.set(id, list);
-        }
-      }
-      if (from === to) continue;
-      const port = (id) => ports.get(id)?.get(r.id) || 0.5;
-      const route = relationRoute(box(from), box(to), r.offset, port(from), port(to));
-      const { d, mx, my } = route;
-      const path = this.relationLayer.createSvg("path", { attr: { d, class: "qlm-relation-path", "data-relation-id": r.id } });
-      path.addEventListener("pointerdown", (e) => e.stopPropagation());
-      path.addEventListener("click", (e) => {
-        e.stopPropagation();
-        this.editRelation(r);
-      });
-      this.relationLayer.createSvg("path", { attr: { d: route.arrow, class: "qlm-relation-arrow", "data-relation-id": r.id } });
-      path.addEventListener("contextmenu", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const menu = new import_obsidian.Menu();
-        menu.addItem((item) => item.setTitle(r.label ? "\u7F16\u8F91\u6807\u7B7E" : "\u6DFB\u52A0\u6807\u7B7E").onClick(() => this.editRelation(r)));
-        menu.showAtMouseEvent(e);
-      });
-      path.createSvg("title").textContent = r.label || "\u70B9\u51FB\u6DFB\u52A0\u6807\u7B7E";
-      const handle = button(this.relationLabels, "", () => this.selectRelation(r.id), "\u70B9\u51FB\u9009\u4E2D\uFF0CDelete \u5220\u9664\u5173\u7CFB\u7EBF\uFF1B\u62D6\u52A8\u8C03\u6574\uFF1B\u53CC\u51FB\u6062\u590D\u9ED8\u8BA4", "qlm-relation-handle");
-      setPosition(handle, mx, my);
-      handle.dataset.relationId = r.id;
-      handle.addEventListener("pointerdown", (e) => this.dragRelation(r, e));
-      handle.addEventListener("dblclick", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        this.change(() => {
+    drawRelations(
+      this.world,
+      this.relationLayer,
+      this.relationLabels,
+      this.doc.roots,
+      relations,
+      this.zoom,
+      overrides,
+      {
+        select: (id) => this.selectRelation(id),
+        edit: (r) => this.editRelation(r),
+        reveal: (r) => this.revealRelation(r),
+        drag: (r, e) => this.dragRelation(r, e),
+        reset: (r) => this.change(() => {
           delete r.offset;
-        });
-      });
-      if (r.label) {
-        const label = button(this.relationLabels, r.label + (hidden ? " \xB7 \u5C55\u5F00" : ""), () => hidden ? this.revealRelation(r) : this.editRelation(r), "\u5173\u7CFB\uFF1A" + r.label, "qlm-relation-label");
-        setPosition(label, mx, my - 22);
-        label.addEventListener("pointerdown", (e) => e.stopPropagation());
+        })
       }
-    }
+    );
     this.paintRelationSelection();
-    for (const [id, items] of badges) {
-      const b = box(id);
-      const badge = button(this.relationLabels, `\u2197 ${items.length}`, () => this.revealRelation(items[0]), "\u5C55\u5F00\u9690\u85CF\u8282\u70B9\u7684\u5173\u7CFB", "qlm-relation-badge");
-      setPosition(badge, b.x + b.w, b.y - 18);
-      badge.addEventListener("pointerdown", (e) => e.stopPropagation());
-    }
   }
   storeView() {
-    if (!this.file) return;
+    this.clearViewTimer();
+    if (!this.file || this.app.vault.getAbstractFileByPath(this.file.path) !== this.file) return;
     const p = this.plugin.prefs.files[this.file.path] ||= {};
-    p.viewport = this.captureView();
-    p.widths = { ...this.widths };
-    p.freeLayout = this.freeLayout;
-    p.positions = structuredClone(this.positions);
-    p.foldOffsets = { ...this.foldOffsets };
-    p.collapsed = [...this.collapsed];
+    const next = {
+      ...p,
+      viewport: this.captureView(),
+      widths: { ...this.widths },
+      freeLayout: this.freeLayout,
+      positions: structuredClone(this.positions),
+      foldOffsets: { ...this.foldOffsets },
+      collapsed: [...this.collapsed]
+    };
+    delete next.focus;
+    if (JSON.stringify(p) === JSON.stringify(next)) return this.plugin.whenPersisted().catch(reportError);
+    Object.assign(p, next);
     delete p.focus;
-    return this.plugin.persist();
+    return this.plugin.persist().catch(reportError);
   }
   setStatus(text) {
     if (this.status) this.status.setText(text);
   }
   editable() {
     if (this.readonlyMode) {
-      new import_obsidian.Notice("\u8BF7\u4F7F\u7528\u201C\u5BFC\u5165\u526F\u672C\u201D\u540E\u7F16\u8F91\u3002");
+      new import_obsidian4.Notice("\u8BF7\u4F7F\u7528\u201C\u5BFC\u5165\u526F\u672C\u201D\u540E\u7F16\u8F91\u3002");
       return false;
     }
     if (this.conflict) {
-      new import_obsidian.Notice("\u68C0\u6D4B\u5230\u6587\u4EF6\u51B2\u7A81\uFF0C\u8BF7\u6253\u5F00\u5DF2\u4FDD\u7559\u7684\u6062\u590D\u526F\u672C\u3002");
+      new import_obsidian4.Notice(this.recoveryPath ? "\u68C0\u6D4B\u5230\u6587\u4EF6\u51B2\u7A81\uFF0C\u8BF7\u6253\u5F00\u5DF2\u4FDD\u7559\u7684\u6062\u590D\u526F\u672C\u3002" : "\u5199\u5165\u5DF2\u505C\u6B62\uFF0C\u8BF7\u5148\u5BFC\u51FA Markdown \u526F\u672C\u4FDD\u7559\u4FEE\u6539\u3002");
       return false;
     }
     return true;
   }
   change(action) {
     if (!this.editable()) return;
-    const before = serialize(this.doc);
-    action();
-    const desired = serialize(this.doc);
-    if (before === desired) return;
-    this.undoStack.push(before);
-    if (this.undoStack.length > 100) this.undoStack.shift();
-    this.redoStack = [];
+    const desired = this.session.change(action);
+    if (desired === void 0) return;
+    this.queueSave(desired);
+    if (this.inlineEditor) {
+      this.redrawAfterEdit = true;
+      return;
+    }
     this.render();
     this.arrangeOverlaps();
     void this.storeView();
-    this.queueSave(desired);
   }
   queueSave(desired = serialize(this.doc)) {
     if (!this.file || this.readonlyMode || this.conflict) return;
@@ -1860,21 +2125,18 @@ var MindMapView = class extends import_obsidian.FileView {
     this.finishLayoutAnimation?.();
     this.cancelRelation();
     this.selectedRelation = "";
-    const from = redo ? this.redoStack : this.undoStack, to = redo ? this.undoStack : this.redoStack;
-    const text = from.pop();
-    if (!text) return;
-    to.push(serialize(this.doc));
-    this.doc = parse(text);
-    if (!locate(this.doc, this.selected)) this.selected = this.doc.roots[0]?.id || "";
+    const desired = this.session.step(redo);
+    if (desired === void 0) return;
+    if (!this.session.nodes.has(this.selected)) this.selected = this.doc.roots[0]?.id || "";
+    this.queueSave(desired);
     this.render();
     this.arrangeOverlaps();
     void this.storeView();
-    this.queueSave();
   }
   render() {
     if (!this.canvas) return;
     if (!this.selection.has(this.selected)) this.selection.clear();
-    this.selection = new Set([...this.selection].filter((id) => locate(this.doc, id)));
+    this.selection = new Set([...this.selection].filter((id) => this.session.nodes.has(id)));
     this.contentEl.dataset.theme = this.plugin.prefs.theme;
     const prefs = this.plugin.prefs;
     const customColor = (value) => value && /^#[0-9a-f]{6}$/i.test(value) ? value : "";
@@ -1885,9 +2147,9 @@ var MindMapView = class extends import_obsidian.FileView {
       "--ql-font-size": (prefs.fontSize || 13) + "px"
     });
     this.applyLineStyle();
+    this.renderMap();
     this.renderToolbar();
     this.renderBreadcrumb();
-    this.renderMap();
     if (!this.pending && !this.conflict) this.setStatus(`${allNodes(this.doc).length} \u4E2A\u8282\u70B9 \xB7 Tab \u5B50\u8282\u70B9 \xB7 Enter \u540C\u7EA7 \xB7 \u53CC\u51FB\u7F16\u8F91 \xB7 \u2318 \u6EDA\u8F6E\u7F29\u653E`);
   }
   applyLineStyle() {
@@ -1909,7 +2171,7 @@ var MindMapView = class extends import_obsidian.FileView {
     const colors = palettes[this.plugin.prefs.palette || "theme"]?.colors || [];
     const bg = this.contentEl.win.getComputedStyle(this.contentEl).backgroundColor;
     const byId = /* @__PURE__ */ new Map();
-    const nodesById = new Map(allNodes(this.doc).map((n) => [n.id, n]));
+    const nodesById = this.session.nodes;
     const readable = colors.map((color) => readableColor(color, bg));
     const fill = (n, depth) => {
       byId.set(n.id, readable[depth % readable.length]);
@@ -1969,12 +2231,12 @@ var MindMapView = class extends import_obsidian.FileView {
       this.query = search.value;
       this.renderMap();
       this.renderBreadcrumb();
-      void this.storeView();
+      this.scheduleViewSave();
     });
     button(actions, "\u2022\u2022\u2022", () => this.moreMenu(actions), "\u66F4\u591A\uFF1A\u5386\u53F2\u3001\u4E3B\u9898\u3001\u5BFC\u51FA\u3001\u5FEB\u6377\u5165\u53E3");
     if (this.conflict && this.recoveryPath) button(actions, "\u6253\u5F00\u6062\u590D\u526F\u672C", async () => {
       const file = this.app.vault.getAbstractFileByPath(this.recoveryPath);
-      if (file instanceof import_obsidian.TFile) await this.plugin.openMap(file);
+      if (file instanceof import_obsidian4.TFile) await this.plugin.openMap(file);
     }, "\u6253\u5F00\u6062\u590D\u526F\u672C", "mod-cta");
     if (this.readonlyMode) button(actions, "\u5BFC\u5165\u526F\u672C", () => this.file && this.plugin.importFile(this.file));
     this.renderBatchActions();
@@ -2019,31 +2281,53 @@ var MindMapView = class extends import_obsidian.FileView {
   shownTree() {
     return filterTree(this.doc.roots, this.progress, this.collapsed, this.query, this.taskFilter, this.markerFilter);
   }
-  nodeCache = /* @__PURE__ */ new Map();
+  renderer = new CanvasRenderer();
   renderMap() {
     if (!this.canvas.clientWidth || !this.canvas.clientHeight) return;
+    if (this.inlineEditor) {
+      this.redrawAfterEdit = true;
+      return;
+    }
     this.finishLayoutAnimation?.();
-    this.finishEdit(true);
     this.cancelDrag?.();
     this.renderComponent.unload();
-    this.renderComponent = new import_obsidian.Component();
+    this.renderComponent = new import_obsidian4.Component();
     this.renderComponent.load();
-    this.progress = taskProgress(this.doc);
     this.relationLayer = void 0;
     this.relationLabels = void 0;
     const reuse = !this.outline && this.world?.isConnected && !this.canvas.hasClass("is-outline");
     if (!reuse) {
-      this.nodeCache.clear();
+      this.renderer.clear();
       this.canvas.empty();
       this.world = this.canvas.createDiv("qlm-world");
     } else this.world.querySelectorAll(".qlm-edges,.qlm-relations,.qlm-relation-labels,.qlm-empty").forEach((el) => el.remove());
     this.canvas.toggleClass("is-outline", this.outline);
     const tree = this.shownTree();
+    this.visibleIds.clear();
+    const collect = (items) => {
+      for (const item of items) {
+        this.visibleIds.add(item.n.id);
+        collect(item.children);
+      }
+    };
+    collect(tree);
+    if (this.selectedRelation) {
+      const edge = this.doc.relations?.find((r) => r.id === this.selectedRelation);
+      if (this.outline || !edge || !this.visibleIds.has(edge.from) || !this.visibleIds.has(edge.to)) {
+        this.selectedRelation = "";
+      }
+    }
+    const next = visibleSelection(this.selected, this.selection, this.visibleIds);
+    if (next.primary !== this.selected || next.ids.size !== this.selection.size) {
+      this.selected = next.primary;
+      this.selection = next.ids;
+      this.quickToolsId = this.quickLastClick = "";
+      this.renderBatchActions();
+    }
     if (!tree.length) {
-      this.nodeCache.clear();
+      this.renderer.clear();
       this.world.empty();
       this.world.createDiv({ text: "\u6CA1\u6709\u5339\u914D\u7684\u8282\u70B9\u3002\u8BD5\u8BD5\u6E05\u9664\u641C\u7D22\u6216\u7B5B\u9009\u3002", cls: "qlm-empty" });
-      this.size = { w: 700, h: 400 };
       this.transform();
       return;
     }
@@ -2058,60 +2342,24 @@ var MindMapView = class extends import_obsidian.FileView {
         }
       };
       draw(tree, list, 0);
-      this.size = { w: 800, h: list.offsetHeight };
       this.animateDrop();
       this.applyPalette();
       this.paintSpotlight();
       return;
     }
-    const svg = this.world.createSvg("svg", { cls: "qlm-edges", attr: { "aria-hidden": "true" } });
-    this.world.prepend(svg);
-    const elements = /* @__PURE__ */ new Map();
-    const visible = /* @__PURE__ */ new Set();
-    const build = (item) => {
-      const n = item.n;
-      visible.add(n.id);
-      const key = JSON.stringify([n.text, n.detail, n.task, n.color, nodeMarker(n), n.children.map((c) => c.id), this.progress.get(n.id), this.collapsed.has(n.id), this.widths[n.id], this.doc.roots.includes(n), this.plugin.prefs.taskProgressBar]);
-      let cached = this.nodeCache.get(n.id);
-      if (!cached || cached.el.parentElement !== this.world || cached.node !== n || cached.key !== key) {
-        cached?.el.remove();
-        cached = { node: n, key, el: this.makeNode(n, this.world, false) };
-        this.nodeCache.set(n.id, cached);
-      }
-      cached.el.toggleClass("is-selected", this.isSelected(n.id));
-      cached.el.setAttr("aria-selected", String(this.isSelected(n.id)));
-      elements.set(n.id, cached.el);
-      return { id: item.n.id, children: item.children.map(build) };
-    };
-    const roots = tree.map(build);
-    for (const [id, cached] of this.nodeCache) if (!visible.has(id)) {
-      cached.el.remove();
-      this.nodeCache.delete(id);
-    }
-    let previous = svg;
-    for (const el of elements.values()) {
-      if (previous.nextElementSibling !== el) previous.after(el);
-      previous = el;
-    }
-    roots.forEach((root) => elements.get(root.id).addClass("is-root"));
-    const sizes = /* @__PURE__ */ new Map();
-    const multiline = [];
-    for (const [id, el] of elements) {
-      sizes.set(id, { w: el.offsetWidth || 150, h: el.offsetHeight || 42 });
-      const title = el.querySelector(".qlm-node-title");
-      multiline.push({ title, value: title.offsetHeight > parseFloat(this.contentEl.win.getComputedStyle(title).lineHeight) * 1.5 });
-    }
-    const layout = layoutTree(roots, sizes, this.freeLayout ? this.positions : {}, this.foldOffsets);
-    multiline.forEach(({ title, value }) => title.toggleClass("is-multiline", value));
-    for (const n of layout.nodes) setPosition(elements.get(n.id), n.x, n.y);
-    for (const edge of layout.edges) {
-      const [a, b, c, d] = edge.points;
-      svg.createSvg("path", { attr: { class: edge.stem ? "qlm-edge-stem" + (edge.color ? " qlm-edge-outgoing" : "") : "", d: edgePath(a, b, c, d, edge.stem ? "straight" : this.plugin.prefs.lineShape), "data-from": edge.from, "data-to": edge.to, ...edge.color ? { "data-color": edge.color } : {}, "data-points": edge.points.join(",") } });
-    }
-    this.size = layout.size;
-    svg.setAttribute("width", String(this.size.w));
-    svg.setAttribute("height", String(this.size.h));
-    this.world.setCssStyles({ width: this.size.w + "px", height: this.size.h + "px" });
+    this.renderer.draw(this.world, tree, {
+      visible: this.visibleIds,
+      collapsed: this.collapsed,
+      widths: this.widths,
+      parents: this.session.parents,
+      progress: this.progress,
+      positions: this.freeLayout ? this.positions : {},
+      foldOffsets: this.foldOffsets,
+      lineShape: this.plugin.prefs.lineShape,
+      taskProgressBar: this.plugin.prefs.taskProgressBar,
+      selected: (id) => this.isSelected(id),
+      create: (node2) => this.makeNode(node2, this.world, false)
+    });
     this.canvas.querySelector(".qlm-zoom-controls")?.remove();
     const controls = this.canvas.createDiv("qlm-zoom-controls");
     button(controls, "\u2212", () => this.zoomAt(this.zoom / 1.2), "\u7F29\u5C0F");
@@ -2172,7 +2420,7 @@ var MindMapView = class extends import_obsidian.FileView {
       el.addClass("has-custom-width");
       el.setCssStyles({ width: Math.max(64, Math.min(600, this.widths[n.id])) + "px" });
     }
-    el.toggleClass("is-root", this.doc.roots.some((root) => root.id === n.id));
+    el.toggleClass("is-root", this.session.parents.get(n.id) === null);
     el.toggleClass("is-selected", this.isSelected(n.id));
     if (n.color && /^#[0-9a-f]{3,8}$|^(red|blue|green|yellow|purple|orange|pink|gray)$/i.test(n.color)) el.setCssProps({ "--node-accent": n.color });
     this.renderTask(n, el);
@@ -2322,7 +2570,7 @@ var MindMapView = class extends import_obsidian.FileView {
       }
       last = m.index + m[0].length;
     }
-    parent.appendText(text.slice(last).replace(/<!--[^>]*-->/g, ""));
+    parent.appendText(text.slice(last));
   }
   openLink(path, newLeaf = false) {
     if (/^https?:\/\//i.test(path)) {
@@ -2330,7 +2578,7 @@ var MindMapView = class extends import_obsidian.FileView {
       return;
     }
     if (/^[a-z][a-z\d+.-]*:/i.test(path)) {
-      new import_obsidian.Notice("\u6B64\u5904\u652F\u6301\u7B14\u8BB0\u94FE\u63A5\u548C http/https \u94FE\u63A5\u3002");
+      new import_obsidian4.Notice("\u6B64\u5904\u652F\u6301\u7B14\u8BB0\u94FE\u63A5\u548C http/https \u94FE\u63A5\u3002");
       return;
     }
     this.app.workspace.openLinkText(path, this.file?.path || "", newLeaf).catch(reportError);
@@ -2342,7 +2590,13 @@ var MindMapView = class extends import_obsidian.FileView {
     return this.selection.size ? this.selection.has(id) : id === this.selected;
   }
   selectedNodes() {
-    return allNodes(this.doc).filter((n) => this.isSelected(n.id));
+    const ids = this.selection.size ? this.selection : [this.selected];
+    const nodes = [];
+    for (const id of ids) {
+      const node2 = this.session.nodes.get(id);
+      if (node2 && this.visibleIds.has(id)) nodes.push(node2);
+    }
+    return nodes;
   }
   taskAction(action) {
     this.finishEdit(true);
@@ -2364,7 +2618,7 @@ var MindMapView = class extends import_obsidian.FileView {
     }
   }
   taskMenu(event) {
-    const menu = new import_obsidian.Menu();
+    const menu = new import_obsidian4.Menu();
     this.addTaskMenuItems(menu);
     menu.showAtMouseEvent(event);
   }
@@ -2406,6 +2660,7 @@ var MindMapView = class extends import_obsidian.FileView {
     this.renderQuickTools();
   }
   select(id) {
+    if (id && !this.visibleIds.has(id)) return;
     this.selectedRelation = "";
     this.paintRelationSelection();
     if (this.selected !== id) {
@@ -2488,45 +2743,6 @@ var MindMapView = class extends import_obsidian.FileView {
     this.spaceHeld = false;
     this.canvas?.removeClass("is-space-pan");
   }
-  prepareEditLayout(id) {
-    if (this.outline) return () => {
-    };
-    const nodes = Array.from(this.world.querySelectorAll(".qlm-node")).map((el) => ({ el, id: el.dataset.nodeId, parent: locate(this.doc, el.dataset.nodeId)?.parent?.id || null, x: parseFloat(el.style.left), y: parseFloat(el.style.top), w: el.offsetWidth, h: el.offsetHeight }));
-    const edited = nodes.find((n) => n.id === id);
-    const model = locate(this.doc, id)?.node;
-    if (!edited || !model) return () => {
-    };
-    const descendants = new Set(allNodes(model).filter((n) => n.id !== id).map((n) => n.id));
-    const originalMinWidth = edited.el.style.minWidth;
-    const paths = Array.from(this.world.querySelectorAll(".qlm-edges path")).map((path) => ({ path, original: path.getAttribute("d"), points: path.dataset.points.split(",").map(Number) }));
-    this.restoreEditLayout = () => {
-      edited.el.setCssStyles({ minWidth: originalMinWidth });
-      nodes.forEach((n) => setPosition(n.el, n.x, n.y));
-      paths.forEach(({ path, original, points }) => {
-        path.setAttribute("d", original);
-        path.dataset.points = points.join(",");
-      });
-      this.renderRelations();
-    };
-    return () => {
-      const dw = edited.el.offsetWidth - edited.w, dh = edited.el.offsetHeight - edited.h;
-      const boxes = nodes.map((n) => ({ ...n, x: n.x + (descendants.has(n.id) ? dw : 0), y: n.y + (descendants.has(n.id) ? dh / 2 : 0), w: (n.id === id ? edited.el.offsetWidth : n.w) + 36, h: n.id === id ? edited.el.offsetHeight : n.h }));
-      const avoidance = previewAvoidance(boxes, /* @__PURE__ */ new Set([id]), 0, 0);
-      const shifts = new Map(nodes.map((n) => [n.id, { x: (descendants.has(n.id) ? dw : 0) + (avoidance.get(n.id)?.x || 0), y: (descendants.has(n.id) ? dh / 2 : 0) + (avoidance.get(n.id)?.y || 0) }]));
-      nodes.forEach((n) => {
-        const shift = shifts.get(n.id);
-        setPosition(n.el, n.x + shift.x, n.y + shift.y);
-      });
-      for (const { path, points: [a, b, c, d] } of paths) {
-        const from = shifts.get(path.dataset.from), to = shifts.get(path.dataset.to);
-        const stem = path.classList.contains("qlm-edge-stem");
-        const points = [a + (from?.x || 0) + (path.dataset.from === id ? dw : 0), b + (from?.y || 0) + (path.dataset.from === id ? dh / 2 : 0), c + (to?.x || 0) + (stem && path.dataset.to === id ? dw : 0), d + (to?.y || 0) + (path.dataset.to === id ? dh / 2 : 0)];
-        path.dataset.points = points.join(",");
-        path.setAttribute("d", edgePath(...points, stem ? "straight" : this.plugin.prefs.lineShape));
-      }
-      this.renderRelations();
-    };
-  }
   edit(id = this.selected, initial) {
     if (this.inlineEditor?.id === id) return;
     this.finishEdit(true);
@@ -2538,7 +2754,14 @@ var MindMapView = class extends import_obsidian.FileView {
     this.releaseSpace();
     this.cancelDrag?.();
     this.finishLayoutAnimation?.();
-    const updateLayout = this.prepareEditLayout(id);
+    const layout = this.outline ? void 0 : beginTitleLayout(
+      this.world,
+      n,
+      this.session.parents,
+      this.plugin.prefs.lineShape,
+      () => this.renderRelations()
+    );
+    this.restoreEditLayout = layout?.restore;
     this.selected = id;
     const input = el.createEl("textarea", { cls: "qlm-inline-editor", attr: { "aria-label": "\u7F16\u8F91\u8282\u70B9\u6587\u5B57", rows: "1", spellcheck: "false" } });
     input.value = initial ?? n.text;
@@ -2554,7 +2777,7 @@ var MindMapView = class extends import_obsidian.FileView {
       this.finishLayoutAnimation?.();
       input.setCssStyles({ height: "" });
       input.setCssStyles({ height: Math.max(22, input.scrollHeight) + "px" });
-      updateLayout();
+      layout?.update();
     };
     input.addEventListener("input", resize);
     input.addEventListener("pointerdown", (e) => e.stopPropagation());
@@ -2583,7 +2806,7 @@ var MindMapView = class extends import_obsidian.FileView {
     else input.setSelectionRange(input.value.length, input.value.length);
     resize();
   }
-  finishEdit(commit) {
+  takeEditor() {
     const edit = this.inlineEditor;
     if (!edit) return;
     this.finishLayoutAnimation?.();
@@ -2594,11 +2817,23 @@ var MindMapView = class extends import_obsidian.FileView {
     edit.input.remove();
     edit.title.hidden = false;
     edit.node.removeClass("is-editing");
-    const n = locate(this.doc, edit.id)?.node;
-    if (commit && n && value !== edit.original) this.change(() => {
-      n.text = value;
+    return value === edit.original ? void 0 : { id: edit.id, text: value };
+  }
+  finishEdit(commit) {
+    if (!this.inlineEditor) return;
+    const draft = this.takeEditor();
+    const redraw = this.redrawAfterEdit;
+    this.redrawAfterEdit = false;
+    const n = draft && locate(this.doc, draft.id)?.node;
+    if (commit && n && draft) this.change(() => {
+      n.text = draft.text;
     });
+    else if (redraw) {
+      this.render();
+      this.arrangeOverlaps();
+    }
     this.renderQuickTools();
+    if (this.externalDirty) void this.syncExternal().catch(reportError);
   }
   add(where) {
     const at = locate(this.doc, this.selected);
@@ -2609,6 +2844,12 @@ var MindMapView = class extends import_obsidian.FileView {
       return [el.dataset.nodeId, { x: r.x, y: r.y }];
     })) : void 0;
     const origin = previous?.get(at.node.id);
+    if (this.query || this.taskFilter !== "all" || this.markerFilter) {
+      this.rememberView();
+      this.query = "";
+      this.taskFilter = "all";
+      this.markerFilter = "";
+    }
     const added = node();
     if (where === "sibling" && at.node.task !== void 0) added.task = false;
     this.change(() => {
@@ -2729,14 +2970,34 @@ var MindMapView = class extends import_obsidian.FileView {
     void this.storeView();
   }
   remove() {
-    const nodes = this.selectedNodes();
-    if (!nodes.length) return;
-    this.change(() => {
-      const kept = deleteSelection(this.doc, new Set(nodes.map((n) => n.id)));
+    const ids = new Set(this.selectedNodes().map((n) => n.id));
+    if (!ids.size || !this.editable()) return;
+    const remove = () => this.change(() => {
+      const kept = deleteSelection(this.doc, ids);
       this.selection.clear();
       this.selected = this.doc.roots[0]?.id || "";
-      if (kept) new import_obsidian.Notice("\u4FDD\u7559\u4E00\u4E2A\u4E2D\u5FC3\u8282\u70B9\uFF0C\u5176\u4ED6\u9009\u4E2D\u5206\u652F\u5DF2\u5220\u9664\u3002");
+      if (kept) new import_obsidian4.Notice("\u4FDD\u7559\u4E00\u4E2A\u4E2D\u5FC3\u8282\u70B9\uFF0C\u5176\u4ED6\u9009\u4E2D\u5206\u652F\u5DF2\u5220\u9664\u3002");
     });
+    const hidden = hiddenDeletions(this.doc, ids, this.visibleIds);
+    if (!hidden) {
+      remove();
+      return;
+    }
+    const session = this.session, before = serialize(this.doc);
+    const modal = new import_obsidian4.Modal(this.app);
+    modal.titleEl.setText("\u5220\u9664\u5206\u652F\uFF1F");
+    modal.contentEl.createEl("p", { text: "\u6B64\u64CD\u4F5C\u4E5F\u4F1A\u5220\u9664 " + hidden + " \u4E2A\u5F53\u524D\u88AB\u6298\u53E0\u6216\u7B5B\u9009\u9690\u85CF\u7684\u5B50\u8282\u70B9\u3002" });
+    button(modal.contentEl, "\u53D6\u6D88", () => modal.close());
+    button(modal.contentEl, "\u5220\u9664\u5206\u652F", () => {
+      modal.close();
+      const current = this.selectedNodes();
+      if (this.unloading || session !== this.session || serialize(this.doc) !== before || current.length !== ids.size || current.some((n) => !ids.has(n.id))) {
+        new import_obsidian4.Notice("\u5185\u5BB9\u6216\u9009\u62E9\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u3002");
+        return;
+      }
+      remove();
+    }, "\u5220\u9664\u5206\u652F\u53CA\u5B50\u8282\u70B9", "mod-warning");
+    modal.open();
   }
   toggleSpotlight() {
     this.finishEdit(true);
@@ -2785,7 +3046,7 @@ var MindMapView = class extends import_obsidian.FileView {
   }
   focusNode(id) {
     if (!locate(this.doc, id)) {
-      new import_obsidian.Notice("\u8282\u70B9\u5DF2\u5220\u9664\u6216 ID \u5DF2\u53D8\u5316");
+      new import_obsidian4.Notice("\u8282\u70B9\u5DF2\u5220\u9664\u6216 ID \u5DF2\u53D8\u5316");
       return;
     }
     this.rememberView();
@@ -2926,14 +3187,7 @@ var MindMapView = class extends import_obsidian.FileView {
     const sourceRect = nodeEl?.getBoundingClientRect();
     const zoom = this.outline ? 1 : this.zoom;
     const movingEdges = Array.from(this.world.querySelectorAll(".qlm-edges path")).filter((path) => source && (this.freeLayout || excluded.has(path.dataset.from) || excluded.has(path.dataset.to))).map((path) => ({ path, original: path.getAttribute("d"), points: path.dataset.points.split(",").map(Number) }));
-    const parentIds = /* @__PURE__ */ new Map();
-    const indexParents = (nodes, parent) => {
-      for (const n of nodes) {
-        parentIds.set(n.id, parent);
-        indexParents(n.children, n.id);
-      }
-    };
-    indexParents(this.doc.roots, null);
+    const parentIds = this.session.parents;
     const previewNodes = Array.from(this.world.querySelectorAll(".qlm-node")).map((el) => ({ el, transform: el.style.transform, id: el.dataset.nodeId, parent: parentIds.get(el.dataset.nodeId) || null, x: parseFloat(el.style.left), y: parseFloat(el.style.top), w: el.offsetWidth + 36, h: el.offsetHeight }));
     const movingChildren = previewNodes.filter(({ id }) => id !== source && excluded.has(id));
     const boxes = () => Array.from(this.world.querySelectorAll(".qlm-node")).map((el) => {
@@ -3147,11 +3401,10 @@ var MindMapView = class extends import_obsidian.FileView {
     else if (mod && e.shiftKey && key === "f") this.toggleSpotlight();
     else if (mod && key === "f") this.toolbar.querySelector("input")?.focus();
     else if (mod && key === "c" && at) {
-      this.clipboard = structuredClone(at.node);
       void navigator.clipboard.writeText(this.branchMarkdown(at.node)).catch(reportError);
     } else if (mod && key === "v") {
       handled = false;
-    } else if (mod && key === "d" && at) this.change(() => at.siblings.splice(at.index + 1, 0, duplicateNode(at.node)));
+    } else if (mod && key === "d" && at) this.change(() => at.siblings.splice(at.index + 1, 0, copyBranches(this.doc, [at.node], this.doc.relations)[0]));
     else if (e.key === "Tab") {
       if (e.shiftKey && at?.parent) this.change(() => {
         moveNode(this.doc, at.node.id, at.parent.id, "after");
@@ -3193,7 +3446,7 @@ var MindMapView = class extends import_obsidian.FileView {
     }
   }
   nodeMenu(n, event) {
-    const menu = new import_obsidian.Menu();
+    const menu = new import_obsidian4.Menu();
     const item = (title, action, icon, checked) => menu.addItem((i) => {
       i.setTitle(title).onClick(() => {
         Promise.resolve(action()).catch(reportError);
@@ -3230,7 +3483,7 @@ var MindMapView = class extends import_obsidian.FileView {
       this.queueSave();
       await this.saveQueue;
       await this.plugin.persist();
-      new import_obsidian.Notice("\u5DF2\u4FDD\u5B58\u5230\u201C\u66F4\u591A \u2192 \u5FEB\u6377\u5165\u53E3\u201D");
+      new import_obsidian4.Notice("\u5DF2\u4FDD\u5B58\u5230\u201C\u66F4\u591A \u2192 \u5FEB\u6377\u5165\u53E3\u201D");
     }, "bookmark");
     menu.addSeparator();
     item("\u7F16\u8F91\u5907\u6CE8 / Markdown", () => this.editNote(n), "sticky-note");
@@ -3240,31 +3493,30 @@ var MindMapView = class extends import_obsidian.FileView {
     item("\u8282\u70B9\u989C\u8272", () => this.colorMenu(n, event), "palette");
     menu.addSeparator();
     item("\u590D\u5236\u5206\u652F", () => {
-      this.clipboard = structuredClone(n);
       return navigator.clipboard.writeText(this.branchMarkdown(n));
     }, "copy");
     item("\u590D\u5236 AI \u5B9A\u4F4D\u4FE1\u606F", async () => {
       this.queueSave();
       await this.saveQueue;
       await navigator.clipboard.writeText(this.location(n));
-      new import_obsidian.Notice("\u5DF2\u590D\u5236\u8282\u70B9\u8DEF\u5F84\u548C\u7A33\u5B9A ID");
+      new import_obsidian4.Notice("\u5DF2\u590D\u5236\u8282\u70B9\u8DEF\u5F84\u548C\u7A33\u5B9A ID");
     }, "crosshair");
     item("\u590D\u5236\u8282\u70B9\u94FE\u63A5", async () => {
       this.queueSave();
       await this.saveQueue;
       const params = new URLSearchParams({ vault: this.app.vault.getName(), file: this.file?.path || "", node: n.id });
       await navigator.clipboard.writeText("obsidian://ql-mindmap?" + params.toString());
-      new import_obsidian.Notice("\u5DF2\u590D\u5236\u53EF\u6253\u5F00\u6B64\u8282\u70B9\u7684\u94FE\u63A5");
+      new import_obsidian4.Notice("\u5DF2\u590D\u5236\u53EF\u6253\u5F00\u6B64\u8282\u70B9\u7684\u94FE\u63A5");
     }, "link-2");
     item("\u590D\u5236\u6B64\u5206\u652F\u4E3A\u540C\u7EA7", () => this.change(() => {
       const at = locate(this.doc, n.id);
-      at.siblings.splice(at.index + 1, 0, duplicateNode(n));
+      at.siblings.splice(at.index + 1, 0, copyBranches(this.doc, [n], this.doc.relations)[0]);
     }));
     item("\u5220\u9664\u5206\u652F \xB7 \u53EF\u64A4\u9500", () => this.remove(), "trash");
     menu.showAtMouseEvent(event);
   }
   colorMenu(n, event) {
-    const menu = new import_obsidian.Menu();
+    const menu = new import_obsidian4.Menu();
     for (const [name, color] of [["\u9ED8\u8BA4", ""], ["\u7EA2", "red"], ["\u84DD", "blue"], ["\u7EFF", "green"], ["\u6A59", "orange"], ["\u7D2B", "purple"]]) menu.addItem((i) => i.setTitle(name).setChecked(n.color === color).onClick(() => this.change(() => {
       n.color = color;
     })));
@@ -3278,30 +3530,38 @@ var MindMapView = class extends import_obsidian.FileView {
 \u8BF7\u4FDD\u7559 frontmatter\u3001\u7F29\u8FDB\u548C\u8282\u70B9 ID\uFF0C\u4EC5\u4FEE\u6539\u76EE\u6807\u5206\u652F\u3002`;
   }
   branchMarkdown(n) {
-    return serialize({ roots: [n], prefix: [], frontmatter: "", newline: "\n" });
+    return serialize({ roots: [n], relations: this.doc.relations, prefix: [], frontmatter: "", newline: "\n" });
   }
   nodeUpdate(n, action) {
-    const file = this.file;
     return (value) => {
-      const current = this.file === file ? locate(this.doc, n.id)?.node : void 0;
-      if (!current) {
-        new import_obsidian.Notice("\u539F\u8282\u70B9\u5DF2\u5220\u9664\u6216\u6587\u4EF6\u5DF2\u5207\u6362\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u8282\u70B9\u3002");
+      if (this.unloading || !this.session.isCurrent(n)) {
+        new import_obsidian4.Notice("\u539F\u8282\u70B9\u6216\u6587\u4EF6\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u8282\u70B9\u3002");
         return;
       }
-      this.change(() => action(current, value));
+      this.change(() => action(n, value));
     };
   }
   editNote(n) {
-    new EditModal(this.app, "\u7F16\u8F91\u5907\u6CE8", n.detail.map((l) => l.replace(/^\t|^ {1,4}/, "")).join("\n"), true, this.nodeUpdate(n, (current, value) => {
-      current.detail = value ? value.split("\n").map((l) => "	" + l) : [];
-    })).open();
+    const original = [...n.detail];
+    const text = original.map((l) => l.replace(/^\t|^ {1,4}/, "")).join("\n");
+    new EditModal(this.app, "\u7F16\u8F91\u5907\u6CE8", text, true, (value) => {
+      if (this.unloading || !this.session.isCurrent(n, original)) {
+        new import_obsidian4.Notice("\u8282\u70B9\u6216\u5907\u6CE8\u5DF2\u53D8\u5316\uFF0C\u672A\u4FDD\u5B58\u3002\u8BF7\u590D\u5236\u8349\u7A3F\u540E\u91CD\u65B0\u6253\u5F00\u5907\u6CE8\u3002");
+        return false;
+      }
+      if (!this.editable()) return false;
+      if (value !== text) this.change(() => {
+        n.detail = value ? value.split("\n").map((l) => "	" + l) : [];
+      });
+      return true;
+    }).open();
   }
   showNote(n) {
-    const modal = new import_obsidian.Modal(this.app);
+    const modal = new import_obsidian4.Modal(this.app);
     modal.titleEl.setText(n.text || "\u8282\u70B9\u5907\u6CE8");
     modal.contentEl.addClass("qlm-modal");
     const content = modal.contentEl.createDiv("qlm-note-content");
-    import_obsidian.MarkdownRenderer.render(this.app, n.detail.map((l) => l.replace(/^\t|^ {1,4}/, "")).join("\n"), content, this.file?.path || "", this.renderComponent).catch(reportError);
+    import_obsidian4.MarkdownRenderer.render(this.app, n.detail.map((l) => l.replace(/^\t|^ {1,4}/, "")).join("\n"), content, this.file?.path || "", this.renderComponent).catch(reportError);
     button(modal.contentEl, "\u7F16\u8F91\u5907\u6CE8", () => {
       modal.close();
       this.editNote(n);
@@ -3314,35 +3574,52 @@ var MindMapView = class extends import_obsidian.FileView {
     })).open();
   }
   pickImage(id) {
+    const target = this.session.nodes.get(id);
+    if (!target) return;
     const input = this.contentEl.createEl("input", { type: "file", attr: { accept: "image/*" }, cls: "qlm-file-input" });
+    input.addEventListener("cancel", () => input.remove());
     input.addEventListener("change", () => {
-      for (const file of Array.from(input.files || [])) this.attachImage(file, id).catch(reportError);
+      const files = Array.from(input.files || []);
       input.remove();
+      if (this.unloading || !this.session.isCurrent(target)) {
+        new import_obsidian4.Notice("\u539F\u8282\u70B9\u6216\u6587\u4EF6\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u8282\u70B9\u3002");
+        return;
+      }
+      for (const file of files) this.attachImage(file, id).catch(reportError);
     });
     input.click();
   }
   async attachImage(blob, id) {
-    if (!this.editable()) return;
-    const mapFile = this.file, n = locate(this.doc, id)?.node;
-    if (!n || !mapFile) return;
-    const folder = "QL-MindMaps/\u9644\u4EF6";
-    await this.plugin.ensureFolder(folder);
+    if (this.unloading || !this.file || !this.editable()) return;
+    const n = this.session.nodes.get(id);
+    if (!n) return;
     const ext = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif", "image/svg+xml": "svg", "image/avif": "avif" }[blob.type];
     if (!ext) {
-      new import_obsidian.Notice("\u6682\u4E0D\u652F\u6301\u8FD9\u79CD\u56FE\u7247\u683C\u5F0F");
+      new import_obsidian4.Notice("\u6682\u4E0D\u652F\u6301\u8FD9\u79CD\u56FE\u7247\u683C\u5F0F");
       return;
     }
     if (blob.size > 25 * 1024 * 1024) {
-      new import_obsidian.Notice("\u8BF7\u9009\u62E9\u5C0F\u4E8E 25 MB \u7684\u56FE\u7247");
+      new import_obsidian4.Notice("\u8BF7\u9009\u62E9\u5C0F\u4E8E 25 MB \u7684\u56FE\u7247");
       return;
     }
-    const file = await this.app.vault.createBinary(this.plugin.uniquePath(folder, "\u56FE\u7247-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6), ext), await blob.arrayBuffer());
-    const current = locate(this.doc, id)?.node;
-    if (this.file !== mapFile || !current) {
-      new import_obsidian.Notice("\u56FE\u7247\u5DF2\u4FDD\u5B58\u5230\u9644\u4EF6\u76EE\u5F55\uFF0C\u8BF7\u5728\u76EE\u6807\u5BFC\u56FE\u63D2\u5165\u3002");
+    const current = () => !this.unloading && this.session.isCurrent(n) && !this.conflict;
+    const data = await blob.arrayBuffer();
+    if (!current()) {
+      new import_obsidian4.Notice("\u539F\u8282\u70B9\u6216\u6587\u4EF6\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u63D2\u5165\u56FE\u7247\u3002");
       return;
     }
-    this.change(() => current.detail.push("	![[" + file.path + "]]"));
+    const folder = "QL-MindMaps/\u9644\u4EF6";
+    await this.plugin.ensureFolder(folder);
+    if (!current()) {
+      new import_obsidian4.Notice("\u539F\u8282\u70B9\u6216\u6587\u4EF6\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u63D2\u5165\u56FE\u7247\u3002");
+      return;
+    }
+    const file = await this.app.vault.createBinary(this.plugin.uniquePath(folder, "\u56FE\u7247-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6), ext), data);
+    if (!current()) {
+      new import_obsidian4.Notice("\u56FE\u7247\u5DF2\u4FDD\u5B58\u5230\u9644\u4EF6\u76EE\u5F55\uFF0C\u8BF7\u5728\u76EE\u6807\u5BFC\u56FE\u63D2\u5165\u3002");
+      return;
+    }
+    this.change(() => n.detail.push("	![[" + file.path + "]]"));
   }
   paste(e) {
     if (e.target instanceof this.contentEl.ownerDocument.defaultView.Element && e.target.closest("input,textarea,[contenteditable=true]")) return;
@@ -3357,17 +3634,17 @@ var MindMapView = class extends import_obsidian.FileView {
     if (!text || !at) return;
     e.preventDefault();
     this.change(() => {
-      if (this.clipboard && text === this.branchMarkdown(this.clipboard)) at.node.children.push(duplicateNode(this.clipboard));
-      else {
-        const doc = parse(text);
-        if (doc.roots.length && !doc.prefix.some((l) => l.trim())) doc.roots.forEach((n) => at.node.children.push(duplicateNode(n)));
-        else text.trim().split("\n").filter((l) => l.trim()).forEach((l) => at.node.children.push(node(l.trim())));
+      const doc = parse(text);
+      if (doc.roots.length && !doc.prefix.some((l) => l.trim())) {
+        at.node.children.push(...copyBranches(this.doc, doc.roots, doc.relations));
+      } else {
+        for (const line of text.trim().split("\n")) if (line.trim()) at.node.children.push(node(line.trim()));
       }
       this.collapsed.delete(at.node.id);
     });
   }
   moreMenu(anchor) {
-    const menu = new import_obsidian.Menu();
+    const menu = new import_obsidian4.Menu();
     const item = (title, action) => menu.addItem((i) => i.setTitle(title).onClick(() => {
       Promise.resolve(action()).catch(reportError);
     }));
@@ -3412,7 +3689,7 @@ var MindMapView = class extends import_obsidian.FileView {
       if (this.file) {
         await this.saveQueue;
         await this.plugin.snapshot(this.file.path, serialize(this.doc), "\u624B\u52A8\u5FEB\u7167");
-        new import_obsidian.Notice("\u5FEB\u7167\u5DF2\u4FDD\u5B58");
+        new import_obsidian4.Notice("\u5FEB\u7167\u5DF2\u4FDD\u5B58");
       }
     });
     item("\u67E5\u770B / \u6062\u590D\u5386\u53F2", () => this.history());
@@ -3432,7 +3709,9 @@ var MindMapView = class extends import_obsidian.FileView {
   }
   history() {
     if (!this.file) return;
-    const modal = new import_obsidian.Modal(this.app);
+    const file = this.file, session = this.saver;
+    if (!session) return;
+    const modal = new import_obsidian4.Modal(this.app);
     modal.titleEl.setText("\u5386\u53F2\u5FEB\u7167");
     modal.contentEl.addClass("qlm-modal");
     const items = this.plugin.prefs.history[this.file.path] || [];
@@ -3441,16 +3720,24 @@ var MindMapView = class extends import_obsidian.FileView {
       const row = modal.contentEl.createDiv("qlm-history-row");
       row.createSpan({ text: new Date(snapshot.time).toLocaleString() + " \xB7 " + snapshot.label });
       button(row, "\u9884\u89C8", () => {
-        const view = new import_obsidian.Modal(this.app);
+        const view = new import_obsidian4.Modal(this.app);
         view.titleEl.setText("\u5FEB\u7167\u9884\u89C8");
         view.contentEl.createEl("pre", { text: snapshot.text, cls: "qlm-snapshot-preview" });
         view.open();
       });
       button(row, "\u6062\u590D", async () => {
-        if (!this.file) return;
-        await this.plugin.snapshot(this.file.path, serialize(this.doc), "\u6062\u590D\u524D\u5907\u4EFD");
+        const current = () => !this.unloading && this.file === file && this.saver === session && this.leaf.view === this && this.app.vault.getAbstractFileByPath(file.path) === file;
+        if (!current() || !this.editable()) return;
+        await session.settled;
+        if (!current() || !this.editable()) return;
+        const before = serialize(this.doc);
+        await this.plugin.snapshot(file.path, before, "\u6062\u590D\u524D\u5907\u4EFD");
+        if (!current() || before !== serialize(this.doc) || this.inlineEditor || this.conflict) {
+          new import_obsidian4.Notice("\u6587\u4EF6\u6216\u5185\u5BB9\u5DF2\u53D8\u5316\uFF0C\u5DF2\u53D6\u6D88\u6062\u590D\u3002");
+          return;
+        }
         this.change(() => {
-          this.doc = parse(snapshot.text);
+          this.session.replace(snapshot.text);
           this.selected = this.doc.roots[0]?.id || "";
         });
         modal.close();
@@ -3461,7 +3748,7 @@ var MindMapView = class extends import_obsidian.FileView {
   }
   bookmarks() {
     if (!this.file) return;
-    const modal = new import_obsidian.Modal(this.app);
+    const modal = new import_obsidian4.Modal(this.app);
     modal.titleEl.setText("\u5FEB\u6377\u5165\u53E3");
     const prefs = this.plugin.prefs.files[this.file.path] ||= {}, bookmarks = prefs.bookmarks ||= [];
     if (!bookmarks.length) modal.contentEl.createEl("p", { text: "\u53F3\u952E\u8282\u70B9 \u2192 \u4FDD\u5B58\u4E3A\u5FEB\u6377\u5165\u53E3\u3002" });
@@ -3487,11 +3774,11 @@ var MindMapView = class extends import_obsidian.FileView {
     if (!this.file) return;
     const path = this.plugin.uniquePath(this.file.parent?.path || "", this.file.basename + " - \u5BFC\u51FA");
     await this.app.vault.create(path, serialize(this.doc));
-    new import_obsidian.Notice("\u5DF2\u5BFC\u51FA\uFF1A" + path);
+    new import_obsidian4.Notice("\u5DF2\u5BFC\u51FA\uFF1A" + path);
   }
   async exportSvg() {
     if (!this.file || this.outline) {
-      new import_obsidian.Notice("\u8BF7\u5148\u5207\u6362\u5230\u5BFC\u56FE\u89C6\u56FE\u3002");
+      new import_obsidian4.Notice("\u8BF7\u5148\u5207\u6362\u5230\u5BFC\u56FE\u89C6\u56FE\u3002");
       return;
     }
     const escape = (text) => text.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" })[c]);
@@ -3505,7 +3792,7 @@ var MindMapView = class extends import_obsidian.FileView {
       return copy.outerHTML;
     }).join("");
     const boxes = Array.from(this.world.querySelectorAll(".qlm-node")).map((el) => {
-      const n = locate(this.doc, el.dataset.nodeId).node, x = parseFloat(el.style.left), y = parseFloat(el.style.top);
+      const n = this.session.nodes.get(el.dataset.nodeId), x = parseFloat(el.style.left), y = parseFloat(el.style.top);
       const lines = (n.text || "\u7A7A\u8282\u70B9").match(/.{1,20}/gu) || [""];
       return `<g><rect x="${x}" y="${y}" width="${el.offsetWidth}" height="${el.offsetHeight}" rx="10" fill="${escape(this.contentEl.win.getComputedStyle(el).backgroundColor)}" stroke="#d4d4d8"/><text x="${x + 12}" y="${y + 24}" font-size="14" font-family="system-ui, sans-serif" fill="${escape(this.contentEl.win.getComputedStyle(el).color)}">${lines.map((line, i) => `<tspan x="${x + 12}" dy="${i ? 19 : 0}">${escape(line)}</tspan>`).join("")}</text></g>`;
     }).join("");
@@ -3514,10 +3801,10 @@ var MindMapView = class extends import_obsidian.FileView {
     await this.plugin.ensureFolder(folder);
     const path = this.plugin.uniquePath(folder, this.file.basename, "svg");
     await this.app.vault.create(path, svg);
-    new import_obsidian.Notice("\u5DF2\u5BFC\u51FA SVG\uFF1A" + path + "\uFF08\u6587\u5B57\u4E0E\u7ED3\u6784\uFF1B\u56FE\u7247\u8BF7\u4F7F\u7528 Markdown \u526F\u672C\uFF09");
+    new import_obsidian4.Notice("\u5DF2\u5BFC\u51FA SVG\uFF1A" + path + "\uFF08\u6587\u5B57\u4E0E\u7ED3\u6784\uFF1B\u56FE\u7247\u8BF7\u4F7F\u7528 Markdown \u526F\u672C\uFF09");
   }
   help() {
-    const modal = new import_obsidian.Modal(this.app);
+    const modal = new import_obsidian4.Modal(this.app);
     modal.titleEl.setText("QL Mind Map \xB7 \u64CD\u4F5C\u8BF4\u660E");
     modal.contentEl.addClass("qlm-help");
     modal.contentEl.createEl("p", { text: "\u5148\u770B\u7B2C\u4E00\u8282\u5C31\u80FD\u5F00\u59CB\u4F7F\u7528\u3002\u5176\u4ED6\u529F\u80FD\u6309\u9700\u8981\u5C55\u5F00\uFF0C\u4E5F\u53EF\u4EE5\u641C\u7D22\u201C\u62D6\u52A8\u201D\u201C\u5F85\u529E\u201D\u201C\u5173\u7CFB\u7EBF\u201D\u7B49\u5173\u952E\u8BCD\u3002" });
@@ -3544,5 +3831,216 @@ var MindMapView = class extends import_obsidian.FileView {
     });
     modal.contentEl.createEl("p", { cls: "setting-item-description", text: "QL Mind Map " + this.plugin.manifest.version });
     modal.open();
+  }
+};
+
+// src/main.ts
+var DEFAULTS = { theme: "auto", folder: "QL-MindMaps", autoOpen: true, files: {}, history: {} };
+var MindMapPlugin = class extends import_obsidian5.Plugin {
+  prefs = structuredClone(DEFAULTS);
+  settingsQueue = Promise.resolve();
+  opening = /* @__PURE__ */ new WeakMap();
+  sourceLeaves = /* @__PURE__ */ new WeakSet();
+  immersiveTimer;
+  immersive;
+  isImmersive(leaf) {
+    return this.immersive?.owner === leaf;
+  }
+  toggleImmersive(leaf) {
+    if (this.isImmersive(leaf)) {
+      this.exitImmersive();
+      return;
+    }
+    this.enterImmersive(leaf);
+  }
+  enterImmersive(leaf) {
+    if (this.isImmersive(leaf) || this.app.workspace.getActiveViewOfType(MindMapView)?.leaf !== leaf) return;
+    this.exitImmersive();
+    const { leftSplit, rightSplit } = this.app.workspace;
+    this.immersive = { owner: leaf, leftCollapsed: leftSplit.collapsed, rightCollapsed: rightSplit.collapsed };
+    leftSplit.collapse();
+    rightSplit.collapse();
+    this.refreshImmersiveButtons();
+  }
+  exitImmersive(owner) {
+    if (this.immersiveTimer !== void 0) {
+      window.clearTimeout(this.immersiveTimer);
+      this.immersiveTimer = void 0;
+    }
+    const state = this.immersive;
+    if (!state || owner && owner !== state.owner) return;
+    this.immersive = void 0;
+    const { leftSplit, rightSplit } = this.app.workspace;
+    state.leftCollapsed ? leftSplit.collapse() : leftSplit.expand();
+    state.rightCollapsed ? rightSplit.collapse() : rightSplit.expand();
+    this.refreshImmersiveButtons();
+  }
+  refreshImmersiveButtons() {
+    this.app.workspace.getLeavesOfType(VIEW).forEach((leaf) => {
+      if (!(leaf.view instanceof MindMapView)) return;
+      const el = leaf.view.contentEl.querySelector(".qlm-immersive-toggle");
+      const active = this.isImmersive(leaf);
+      if (el) {
+        el.setText(active ? "\u9000\u51FA\u5168\u5C4F" : "\u5168\u5C4F");
+        el.toggleClass("is-active", active);
+        el.setAttr("aria-pressed", String(active));
+        el.setAttr("aria-label", active ? "\u9000\u51FA\u6C89\u6D78\u6A21\u5F0F\uFF0C\u6062\u590D\u8FB9\u680F" : "\u6C89\u6D78\u6A21\u5F0F\uFF0C\u9690\u85CF\u5DE6\u53F3\u8FB9\u680F");
+      }
+    });
+  }
+  async onload() {
+    this.prefs = { ...structuredClone(DEFAULTS), ...await this.loadData() };
+    this.registerView(VIEW, (leaf) => new MindMapView(leaf, this));
+    this.registerObsidianProtocolHandler("ql-mindmap", async (params) => {
+      if (params.vault && params.vault !== this.app.vault.getName()) return;
+      const file = this.app.vault.getAbstractFileByPath(params.file || "");
+      if (!(file instanceof import_obsidian5.TFile) || !isOwnMap(await this.app.vault.read(file))) return;
+      const view = await this.openMap(file);
+      if (params.node) view.focusNode(params.node);
+    });
+    this.addRibbonIcon("git-branch", "\u65B0\u5EFA\u5BFC\u56FE\uFF08QL Mind Map\uFF09", () => this.createMap().catch(reportError));
+    this.addCommand({ id: "new-map", name: "\u65B0\u5EFA\u601D\u7EF4\u5BFC\u56FE", callback: () => this.createMap().catch(reportError) });
+    this.addCommand({ id: "import-map", name: "\u4ECE\u5F53\u524D\u7B14\u8BB0 / 28 Notes \u5BFC\u5165\u526F\u672C", callback: () => {
+      const file = this.app.workspace.getActiveFile();
+      if (file?.extension === "md") this.importFile(file).catch(reportError);
+      else new FilePicker(this.app, (f) => f.extension === "md", (f) => this.importFile(f)).open();
+    } });
+    this.addCommand({ id: "choose-import", name: "\u9009\u62E9 Markdown \u7B14\u8BB0\u5BFC\u5165\u526F\u672C", callback: () => new FilePicker(this.app, (f) => f.extension === "md", (f) => this.importFile(f)).open() });
+    this.addCommand({ id: "open-map", name: "\u6253\u5F00\u5F53\u524D QL \u5BFC\u56FE", callback: async () => {
+      const file = this.app.workspace.getActiveFile();
+      if (!file) return;
+      if (isOwnMap(await this.app.vault.read(file))) await this.openMap(file);
+      else await this.importFile(file);
+    } });
+    this.addSettingTab(new MindMapSettings(this.app, this));
+    this.registerEvent(this.app.workspace.on("file-menu", (menu, file) => {
+      if (!(file instanceof import_obsidian5.TFile) || file.extension !== "md") return;
+      menu.addItem((i) => i.setTitle("QL Mind Map\uFF1A\u5BFC\u5165\u526F\u672C").setIcon("git-branch").onClick(() => this.importFile(file).catch(reportError)));
+    }));
+    this.registerEvent(this.app.workspace.on("file-open", () => this.autoOpenMaps()));
+    let lastActive = this.app.workspace.getActiveViewOfType(MindMapView)?.leaf ?? null;
+    this.registerEvent(this.app.workspace.on("active-leaf-change", (leaf) => {
+      if (this.immersive && leaf !== this.immersive.owner) this.exitImmersive();
+      if (leaf && leaf !== lastActive) {
+        if (this.immersiveTimer !== void 0) window.clearTimeout(this.immersiveTimer);
+        this.immersiveTimer = window.setTimeout(() => {
+          this.immersiveTimer = void 0;
+          this.enterImmersive(leaf);
+        }, 0);
+      }
+      lastActive = leaf;
+      this.autoOpenMaps();
+    }));
+    this.app.workspace.onLayoutReady(() => {
+      this.autoOpenMaps();
+      const view = this.app.workspace.getActiveViewOfType(MindMapView);
+      if (view) this.enterImmersive(view.leaf);
+    });
+    this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
+      if (relocateMaps(this.prefs, oldPath, file.path, file instanceof import_obsidian5.TFolder)) {
+        void this.persist().catch(reportError);
+      }
+    }));
+    this.registerEvent(this.app.vault.on("delete", (file) => {
+      if (archiveMap(this.prefs, file.path)) void this.persist().catch(reportError);
+    }));
+  }
+  autoOpenMaps() {
+    for (const leaf of [...this.app.workspace.getLeavesOfType("markdown"), ...this.app.workspace.getLeavesOfType(VIEW)]) {
+      const file = leaf.view.file;
+      if (!file || this.opening.get(leaf) === file) continue;
+      this.opening.set(leaf, file);
+      this.app.vault.cachedRead(file).then(async (text) => {
+        if (this.opening.get(leaf) !== file || leaf.view.file !== file) return;
+        const type = leaf.view.getViewType();
+        if (type === VIEW && !isOwnMap(text)) {
+          this.exitImmersive(leaf);
+          await leaf.setViewState({ type: "markdown", state: { file: file.path } });
+        } else if (type === "markdown" && this.prefs.autoOpen && !this.sourceLeaves.has(leaf) && isOwnMap(text)) {
+          await leaf.setViewState({ type: VIEW, state: { file: file.path } });
+        }
+      }).catch(reportError).finally(() => {
+        if (this.opening.get(leaf) === file) this.opening.delete(leaf);
+      });
+    }
+  }
+  onunload() {
+    this.exitImmersive();
+    this.app.workspace.getLeavesOfType(VIEW).forEach((leaf) => {
+      const file = leaf.view.file;
+      if (file) void leaf.setViewState({ type: "markdown", state: { file: file.path } });
+    });
+  }
+  persistPending = false;
+  persistFailed = false;
+  whenPersisted() {
+    return this.persistFailed ? this.persist() : this.settingsQueue;
+  }
+  persist() {
+    if (this.persistPending) return this.settingsQueue;
+    this.persistPending = true;
+    this.settingsQueue = this.settingsQueue.catch(() => {
+    }).then(async () => {
+      this.persistPending = false;
+      try {
+        await this.saveData(this.prefs);
+        this.persistFailed = false;
+      } catch (error) {
+        this.persistFailed = true;
+        throw error;
+      }
+    });
+    return this.settingsQueue;
+  }
+  async ensureFolder(folder) {
+    if (!folder) return;
+    const parts = (0, import_obsidian5.normalizePath)(folder).split("/");
+    let path = "";
+    for (const part of parts) {
+      path = path ? path + "/" + part : part;
+      if (!this.app.vault.getAbstractFileByPath(path)) await this.app.vault.createFolder(path);
+    }
+  }
+  uniquePath(folder, basename, extension = "md") {
+    const safe = basename.replace(/[\\/:*?"<>|#^\[\]]/g, "-").trim() || "\u672A\u547D\u540D\u5BFC\u56FE";
+    let path = (0, import_obsidian5.normalizePath)(`${folder ? folder + "/" : ""}${safe}.${extension}`), i = 2;
+    while (this.app.vault.getAbstractFileByPath(path)) path = (0, import_obsidian5.normalizePath)(`${folder ? folder + "/" : ""}${safe} ${i++}.${extension}`);
+    return path;
+  }
+  async createMap() {
+    await this.ensureFolder(this.prefs.folder);
+    const file = await this.app.vault.create(this.uniquePath(this.prefs.folder, "\u672A\u547D\u540D\u5BFC\u56FE"), template(""));
+    const view = await this.openMap(file);
+    view.edit();
+  }
+  async importFile(file) {
+    const original = await this.app.vault.read(file);
+    const doc = importMarkdown(original, file.basename);
+    const copy = await this.app.vault.create(this.uniquePath(file.parent?.path || "", file.basename + " - QL\u526F\u672C"), serialize(doc));
+    await this.openMap(copy);
+    new import_obsidian5.Notice("\u5DF2\u521B\u5EFA QL \u5BFC\u56FE\u526F\u672C\uFF1A" + copy.basename);
+  }
+  async openMap(file, leaf) {
+    const target = leaf || this.app.workspace.getLeaf(false);
+    this.sourceLeaves.delete(target);
+    await target.setViewState({ type: VIEW, state: { file: file.path }, active: true });
+    if ((0, import_obsidian5.requireApiVersion)("1.7.2")) {
+      await this.app.workspace.revealLeaf(target);
+    } else {
+      this.app.workspace.setActiveLeaf(target, { focus: true });
+    }
+    if (!(target.view instanceof MindMapView)) throw new Error("\u5BFC\u56FE\u89C6\u56FE\u672A\u80FD\u52A0\u8F7D\u3002");
+    this.enterImmersive(target);
+    target.view.contentEl.focus({ preventScroll: true });
+    return target.view;
+  }
+  refreshViews() {
+    for (const leaf of this.app.workspace.getLeavesOfType(VIEW)) {
+      if (leaf.view instanceof MindMapView) leaf.view.render();
+    }
+  }
+  async snapshot(path, text, label) {
+    if (addSnapshot(this.prefs, path, text, label)) await this.persist();
+    else await this.whenPersisted();
   }
 };

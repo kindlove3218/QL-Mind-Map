@@ -34,6 +34,23 @@ function removeIndent(s: string, width: number) {
   while (i < s.length && /[ \t]/.test(s[i]) && count < width) count += s[i++] === '\t' ? 4 : 1;
   return s.slice(i);
 }
+// Escape only lines that collide with note framing. Literal escape markers
+// are themselves escaped so the transform remains reversible on a second save.
+function noteLine(line: string) {
+  return /^(?:<!--\/?ql-note-->|<!--ql-note-text:)/.test(line.trim())
+    ? '<!--ql-note-text:' + encodeURIComponent(line) + '-->' : line;
+}
+function readNoteLine(line: string) {
+  const match = line.match(/^<!--ql-note-text:(.*)-->$/);
+  if (match) {
+    try {
+      const decoded = decodeURIComponent(match[1]);
+      // Older maps may contain literal comments that only resemble our encoding.
+      if (noteLine(decoded) === line) return decoded;
+    } catch { /* keep malformed input */ }
+  }
+  return line;
+}
 export function parse(text: string): MapDocument {
   const { frontmatter, body } = splitFrontmatter(text);
   const doc: MapDocument = { frontmatter, roots: [], prefix: [], newline: text.includes('\r\n') ? '\r\n' : '\n' };
@@ -45,9 +62,9 @@ export function parse(text: string): MapDocument {
   const lines = body.replace(/\r\n/g, '\n').split('\n');
   if (lines.at(-1) === '') lines.pop();
   for (const line of lines) {
-    if (current && line.trim() === '<!--ql-note-->') { noteBlock = true; continue; }
+    if (current && !fence && line.trim() === '<!--ql-note-->') { noteBlock = true; continue; }
     if (noteBlock && line.trim() === '<!--/ql-note-->') { noteBlock = false; continue; }
-    if (noteBlock && current) { current.node.detail.push(removeIndent(line, current.indent)); continue; }
+    if (noteBlock && current) { current.node.detail.push(readNoteLine(removeIndent(line, current.indent))); continue; }
     if (!fence && /^<!--ql-rel:.*-->$/.test(line.trim())) {
       try {
         const r = JSON.parse(decodeURIComponent(line.trim().slice(11, -3)));
@@ -71,12 +88,13 @@ export function parse(text: string): MapDocument {
       continue;
     }
     const item = node(bullet[2] || '');
-    item.text = item.text.replace(/^\[([ xX])\]\s*/, (_all, done: string) => { item.task = done.toLowerCase() === 'x'; return ''; });
-    let multiline = false;
+    item.text = item.text.replace(/^\[([ xX])\](?:[ \t]+|$)/, (_all, done: string) => { item.task = done.toLowerCase() === 'x'; return ''; });
+    let multiline = false, literal = false;
     item.text = item.text.replace(/\s*<!--ql:([^>]*?)-->/g, (_all, attrs: string) => {
       for (const part of attrs.split(';')) {
         if (/^id=[\w-]+$/.test(part)) item.id = part.slice(3);
         if (/^marker=(red|yellow|green|blue)$/.test(part)) item.marker = part.slice(7) as MapNode['marker'];
+        if (part === 'literal') literal = true;
         if (part === 'multiline') multiline = true;
         if (part === 'now') item.now = true;
         if (part === 'minor') item.minor = true;
@@ -86,7 +104,9 @@ export function parse(text: string): MapDocument {
     });
     // Interoperability with the observed Markdown color annotation, no vendor code used.
     item.text = item.text.replace(/\s*<!--color:([\w#]+)-->/g, (_all, color: string) => { item.color ||= color; return ''; });
-    if (multiline) item.text = item.text.replace(/<br>/g, '\n').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+    if (multiline) item.text = item.text.replace(/<br>/g, '\n');
+    if (literal) item.text = item.text.replace(/&#91;/g, '[').replace(/&#32;/g, ' ').replace(/&#9;/g, '\t');
+    if (multiline || literal) item.text = item.text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
     if (used.has(item.id)) item.id = uid();
     used.add(item.id);
     const indent = indentWidth(bullet[1]);
@@ -104,11 +124,20 @@ export function serialize(doc: MapDocument): string {
     const metadata = [`id=${n.id}`, ...(n.marker ? [`marker=${n.marker}`] : []), ...(n.now ? ['now'] : []), ...(n.minor ? ['minor'] : []), ...(n.color ? [`color=${n.color}`] : [])];
     const multiline = /[\r\n]/.test(n.text);
     if (multiline) metadata.push('multiline');
-    const title = multiline ? n.text.replace(/\r\n?/g, '\n').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>') : n.text;
+    const literal = /^\[[ xX]\]|<!--(?:ql|color):|^[ \t]|[ \t]$/.test(n.text);
+    let title = n.text;
+    if (multiline || literal) {
+      title = title.replace(/\r\n?/g, '\n').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>');
+    }
+    if (literal) {
+      metadata.push('literal');
+      title = title.replace(/^\[/, '&#91;').replace(/^[ \t]+|[ \t]+$/g, spaces =>
+        spaces.replace(/ /g, '&#32;').replace(/\t/g, '&#9;'));
+    }
     lines.push(`${'\t'.repeat(depth)}- ${n.task === undefined ? '' : n.task ? '[x] ' : '[ ] '}${title} <!--ql:${metadata.join(';')}-->`);
     if (n.detail.length) {
       lines.push('\t'.repeat(depth + 1) + '<!--ql-note-->');
-      for (const detail of n.detail) lines.push(detail ? '\t'.repeat(depth) + detail : '');
+      for (const detail of n.detail) lines.push(detail ? '\t'.repeat(depth) + noteLine(detail) : '');
       lines.push('\t'.repeat(depth + 1) + '<!--/ql-note-->');
     }
     for (const child of n.children) visit(child, depth + 1);
@@ -150,6 +179,21 @@ export function moveNode(doc: MapDocument, id: string, targetId: string, positio
     fresh.siblings.splice(fresh.index + (position === 'after' ? 1 : 0), 0, source.node);
   }
   return true;
+}
+// Only copy links whose two ends travel together, including multi-root pastes.
+export function copyBranches(doc: MapDocument, roots: MapNode[], relations: Relation[] = []) {
+  const copies = structuredClone(roots);
+  const ids = new Map<string, string>();
+  for (const root of copies) for (const n of allNodes(root)) {
+    const next = uid();
+    ids.set(n.id, next);
+    n.id = next;
+  }
+  for (const edge of [...relations]) {
+    const from = ids.get(edge.from), to = ids.get(edge.to);
+    if (from && to) (doc.relations ||= []).push({ ...structuredClone(edge), id: uid(), from, to });
+  }
+  return copies;
 }
 export function duplicateNode(source: MapNode): MapNode {
   const copy = structuredClone(source);
