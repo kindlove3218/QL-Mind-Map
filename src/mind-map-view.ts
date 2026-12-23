@@ -8,7 +8,7 @@ import { helpSections } from './help';
 import { drawRelations } from './relation-layer';
 import { separateOverlaps, settleAroundBranch } from './collisions';
 import { palettes, readableColor } from './palettes';
-import { edgePan, contentBounds, isTitleClipped } from './viewport';
+import { edgePan, contentBounds, isTitleClipped, revealOffset } from './viewport';
 import { applyTaskAction, TaskAction } from './tasks';
 import { Component, FileView, MarkdownRenderer, Menu, Modal, type Modifier, Notice, Scope, TFile, WorkspaceLeaf } from 'obsidian';
 import { MapNode, Relation, uid, allNodes, copyBranches, isOwnMap, locate, moveNode, node, parse, pathTo, serialize } from './model';
@@ -849,6 +849,44 @@ export class MindMapView extends FileView {
     this.selection = new Set(id ? [id] : []); this.selected = id;
     this.paintSelection(); this.paintSpotlight(); this.renderToolbar(); this.contentEl.focus({ preventScroll: true });
   }
+  private revealKeyboardSelection() {
+    this.finishLayoutAnimation?.();
+    const node = this.world?.querySelector<HTMLElement>(`[data-node-id="${this.selected}"]`);
+    if (!node || !this.canvas.clientWidth || !this.canvas.clientHeight) return;
+    const canvas = this.canvas.getBoundingClientRect();
+    const pane = this.contentEl.getBoundingClientRect();
+    const win = this.contentEl.win;
+    const left = canvas.left + this.canvas.clientLeft, top = canvas.top + this.canvas.clientTop;
+    const view = {
+      left: Math.max(left, pane.left, 0), top: Math.max(top, pane.top, 0),
+      right: Math.min(left + this.canvas.clientWidth, canvas.right, pane.right, win.innerWidth),
+      bottom: Math.min(top + this.canvas.clientHeight, canvas.bottom, pane.bottom, win.innerHeight)
+    };
+    const controls = this.canvas.querySelector('.qlm-zoom-controls')?.getBoundingClientRect();
+    const { x, y } = revealOffset(node.getBoundingClientRect(), view, controls);
+    if (this.outline) {
+      // Scroll only the outline, never the workspace or the saved map viewport.
+      if (x) this.canvas.scrollLeft -= x;
+      if (y) this.canvas.scrollTop -= y;
+      return;
+    }
+    if (x || y) {
+      this.pan = { x: this.pan.x + x, y: this.pan.y + y };
+      this.transform();
+    }
+    // On a short pane the clamped floating toolbar can cover the selected text.
+    const tools = this.canvas.querySelector<HTMLElement>('.qlm-node-tools');
+    if (!tools) return;
+    const r = node.getBoundingClientRect(), bar = tools.getBoundingClientRect();
+    if (!intersects(r, bar)) return;
+    const side = r.right + 10 + bar.width <= view.right ? r.right + 10 : r.left - 10 - bar.width;
+    if (side >= view.left && (!controls || side + bar.width <= controls.left || bar.bottom <= controls.top)) {
+      setPosition(tools, side - left, bar.top - top);
+    } else {
+      // No space beside this node. A mouse selection can still reopen the tools.
+      tools.remove();
+    }
+  }
   private marquee(e: PointerEvent) {
     this.selectedRelation='';this.paintRelationSelection();
     e.preventDefault(); this.contentEl.focus({ preventScroll: true });
@@ -1287,6 +1325,8 @@ export class MindMapView extends FileView {
     }
     if (e.key === 'Enter' && e.shiftKey && this.parentKey(e)) return;
     if (e.key === 'Escape' && this.relationSource) { e.preventDefault(); this.cancelRelation(); this.setStatus('已取消添加关系'); return; }
+    const arrow = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key);
+    if (arrow && (this.cancelDrag || this.cancelResize || this.spaceHeld)) return;
     if (e.altKey && e.key === 'ArrowLeft' && this.viewHistory.length) { e.preventDefault(); this.backView(); return; }
     if (e.key === 'Escape' && this.cancelDrag) { e.preventDefault(); e.stopPropagation();this.cancelDrag();return; }
     if (this.inlineEditor || (e.target instanceof this.contentEl.ownerDocument.defaultView!.Element && e.target.closest('button,input,textarea,[contenteditable=true]'))) return;
@@ -1307,11 +1347,23 @@ export class MindMapView extends FileView {
     else if (!mod && !e.altKey && e.key.length === 1) this.edit(this.selected, e.key);
     else if (e.key === 'Delete' || e.key === 'Backspace') this.remove();
     else if (e.key === 'Escape') { if (this.spotlight) this.toggleSpotlight(); else if (this.plugin.isImmersive(this.leaf)) this.plugin.exitImmersive(this.leaf); else if (this.viewHistory.length) this.backView(); else this.resetFilters(); }
-    else if (e.key === 'ArrowLeft' && at) { if (at.node.children.length && !this.collapsed.has(at.node.id)) this.toggleFold(at.node.id); else if (at.parent) this.select(at.parent.id); }
-    else if (e.key === 'ArrowRight' && at) { if (this.collapsed.has(at.node.id)) this.toggleFold(at.node.id); else if (at.node.children.length) this.select(at.node.children[0].id); }
-    else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && at) {
-      const index = at.index + (e.key === 'ArrowUp' ? -1 : 1), other = at.siblings[index];
-      if (other) { if (e.altKey || mod) this.change(() => { moveNode(this.doc, at.node.id, other.id, e.key === 'ArrowUp' ? 'before' : 'after'); }); else this.select(other.id); }
+    else if (at && arrow) {
+      const id = at.node.id;
+      if (e.key === 'ArrowLeft') {
+        if (at.node.children.length && !this.collapsed.has(id)) this.toggleFold(id);
+        else if (at.parent) this.select(at.parent.id);
+      } else if (e.key === 'ArrowRight') {
+        if (this.collapsed.has(id)) this.toggleFold(id);
+        else if (at.node.children.length) this.select(at.node.children[0].id);
+      } else {
+        const up = e.key === 'ArrowUp';
+        const other = at.siblings[at.index + (up ? -1 : 1)];
+        if (other) {
+          if (e.altKey || mod) this.change(() => { moveNode(this.doc, id, other.id, up ? 'before' : 'after'); });
+          else this.select(other.id);
+        }
+      }
+      if (!e.altKey && !mod) this.revealKeyboardSelection();
     }
     else handled = false;
     if (handled) { e.preventDefault(); e.stopPropagation(); }

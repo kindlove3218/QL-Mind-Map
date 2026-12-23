@@ -1229,6 +1229,31 @@ function isTitleClipped(box, style) {
   if (!box.clientWidth || !box.clientHeight) return false;
   return style.overflowX !== "visible" && box.scrollWidth > box.clientWidth || style.overflowY !== "visible" && box.scrollHeight > box.clientHeight;
 }
+function revealAxis(start, end, min, max) {
+  const slack = max - min - (end - start);
+  if (slack < 0) return min - start;
+  const inset = Math.min(8, slack);
+  if (start < min) return min + inset - start;
+  if (end > max) return max - inset - end;
+  return 0;
+}
+function revealOffset(node2, view, zoomControls) {
+  if (node2.right <= node2.left || node2.bottom <= node2.top || view.right <= view.left || view.bottom <= view.top) {
+    return { x: 0, y: 0 };
+  }
+  const x = revealAxis(node2.left, node2.right, view.left, view.right);
+  const y = revealAxis(node2.top, node2.bottom, view.top, view.bottom);
+  const bar = zoomControls;
+  if (!bar || node2.right + x <= bar.left || node2.left + x >= bar.right || node2.bottom + y <= bar.top || node2.top + y >= bar.bottom) return { x, y };
+  const choices = [];
+  for (const [min, max] of [[view.left, bar.left], [bar.right, view.right]]) {
+    if (max - min >= node2.right - node2.left) choices.push({ x: revealAxis(node2.left, node2.right, min, max), y });
+  }
+  for (const [min, max] of [[view.top, bar.top], [bar.bottom, view.bottom]]) {
+    if (max - min >= node2.bottom - node2.top) choices.push({ x, y: revealAxis(node2.top, node2.bottom, min, max) });
+  }
+  return choices.sort((a, b) => Math.hypot(a.x, a.y) - Math.hypot(b.x, b.y))[0] ?? { x, y };
+}
 function edgePan(x, y, width, height) {
   if (x < 0 || y < 0 || x > width || y > height) return { x: 0, y: 0 };
   const speed = (p, size) => {
@@ -2686,6 +2711,42 @@ var MindMapView = class extends import_obsidian4.FileView {
     this.renderToolbar();
     this.contentEl.focus({ preventScroll: true });
   }
+  revealKeyboardSelection() {
+    this.finishLayoutAnimation?.();
+    const node2 = this.world?.querySelector(`[data-node-id="${this.selected}"]`);
+    if (!node2 || !this.canvas.clientWidth || !this.canvas.clientHeight) return;
+    const canvas = this.canvas.getBoundingClientRect();
+    const pane = this.contentEl.getBoundingClientRect();
+    const win = this.contentEl.win;
+    const left = canvas.left + this.canvas.clientLeft, top = canvas.top + this.canvas.clientTop;
+    const view = {
+      left: Math.max(left, pane.left, 0),
+      top: Math.max(top, pane.top, 0),
+      right: Math.min(left + this.canvas.clientWidth, canvas.right, pane.right, win.innerWidth),
+      bottom: Math.min(top + this.canvas.clientHeight, canvas.bottom, pane.bottom, win.innerHeight)
+    };
+    const controls = this.canvas.querySelector(".qlm-zoom-controls")?.getBoundingClientRect();
+    const { x, y } = revealOffset(node2.getBoundingClientRect(), view, controls);
+    if (this.outline) {
+      if (x) this.canvas.scrollLeft -= x;
+      if (y) this.canvas.scrollTop -= y;
+      return;
+    }
+    if (x || y) {
+      this.pan = { x: this.pan.x + x, y: this.pan.y + y };
+      this.transform();
+    }
+    const tools = this.canvas.querySelector(".qlm-node-tools");
+    if (!tools) return;
+    const r = node2.getBoundingClientRect(), bar = tools.getBoundingClientRect();
+    if (!intersects(r, bar)) return;
+    const side = r.right + 10 + bar.width <= view.right ? r.right + 10 : r.left - 10 - bar.width;
+    if (side >= view.left && (!controls || side + bar.width <= controls.left || bar.bottom <= controls.top)) {
+      setPosition(tools, side - left, bar.top - top);
+    } else {
+      tools.remove();
+    }
+  }
   marquee(e) {
     this.selectedRelation = "";
     this.paintRelationSelection();
@@ -3389,6 +3450,8 @@ var MindMapView = class extends import_obsidian4.FileView {
       this.setStatus("\u5DF2\u53D6\u6D88\u6DFB\u52A0\u5173\u7CFB");
       return;
     }
+    const arrow = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key);
+    if (arrow && (this.cancelDrag || this.cancelResize || this.spaceHeld)) return;
     if (e.altKey && e.key === "ArrowLeft" && this.viewHistory.length) {
       e.preventDefault();
       this.backView();
@@ -3436,20 +3499,25 @@ var MindMapView = class extends import_obsidian4.FileView {
       else if (this.plugin.isImmersive(this.leaf)) this.plugin.exitImmersive(this.leaf);
       else if (this.viewHistory.length) this.backView();
       else this.resetFilters();
-    } else if (e.key === "ArrowLeft" && at) {
-      if (at.node.children.length && !this.collapsed.has(at.node.id)) this.toggleFold(at.node.id);
-      else if (at.parent) this.select(at.parent.id);
-    } else if (e.key === "ArrowRight" && at) {
-      if (this.collapsed.has(at.node.id)) this.toggleFold(at.node.id);
-      else if (at.node.children.length) this.select(at.node.children[0].id);
-    } else if ((e.key === "ArrowUp" || e.key === "ArrowDown") && at) {
-      const index = at.index + (e.key === "ArrowUp" ? -1 : 1), other = at.siblings[index];
-      if (other) {
-        if (e.altKey || mod) this.change(() => {
-          moveNode(this.doc, at.node.id, other.id, e.key === "ArrowUp" ? "before" : "after");
-        });
-        else this.select(other.id);
+    } else if (at && arrow) {
+      const id = at.node.id;
+      if (e.key === "ArrowLeft") {
+        if (at.node.children.length && !this.collapsed.has(id)) this.toggleFold(id);
+        else if (at.parent) this.select(at.parent.id);
+      } else if (e.key === "ArrowRight") {
+        if (this.collapsed.has(id)) this.toggleFold(id);
+        else if (at.node.children.length) this.select(at.node.children[0].id);
+      } else {
+        const up = e.key === "ArrowUp";
+        const other = at.siblings[at.index + (up ? -1 : 1)];
+        if (other) {
+          if (e.altKey || mod) this.change(() => {
+            moveNode(this.doc, id, other.id, up ? "before" : "after");
+          });
+          else this.select(other.id);
+        }
       }
+      if (!e.altKey && !mod) this.revealKeyboardSelection();
     } else handled = false;
     if (handled) {
       e.preventDefault();
